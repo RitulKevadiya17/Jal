@@ -82,10 +82,23 @@ class Connection {
 
   async connect() {
     const c = this.cfg;
-    let sock = c.socketPath
-      ? net.connect({ path: `${c.socketPath}/.s.PGSQL.${c.port}` })
-      : net.connect({ host: c.host, port: c.port });
-    await new Promise((res, rej) => { sock.once('connect', res); sock.once('error', rej); });
+    // Prefer IPv4: some hosts (e.g. Render free) have no IPv6 route, and Node's
+    // dual-stack racing then fails with an empty AggregateError.
+    const open = (opts) => new Promise((res, rej) => {
+      const so = net.connect(opts);
+      so.setTimeout(20000, () => so.destroy(Object.assign(new Error(`connect timeout to ${c.host}:${c.port}`), { code: 'ETIMEDOUT' })));
+      so.once('connect', () => { so.setTimeout(0); res(so); });
+      so.once('error', rej);
+    });
+    let sock;
+    if (c.socketPath) sock = await open({ path: `${c.socketPath}/.s.PGSQL.${c.port}` });
+    else {
+      try {
+        sock = await open({ host: c.host, port: c.port, family: net.isIP(c.host) ? undefined : 4, autoSelectFamily: false });
+      } catch (e4) {
+        sock = await open({ host: c.host, port: c.port }).catch(() => { throw e4; });
+      }
+    }
     if (c.ssl) {
       const req = Buffer.alloc(8); req.writeInt32BE(8, 0); req.writeInt32BE(80877103, 4);
       sock.write(req);
