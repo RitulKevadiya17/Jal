@@ -1,5 +1,14 @@
-# Render Blueprint: free web service for the JalLink demo API.
-# Render → New → Blueprint → pick this repo. It asks for DATABASE_URL (paste the Neon string there).
+# Render Blueprint: free web service + free Postgres for the JalLink demo.
+# Render creates the database and wires DATABASE_URL automatically (nothing to copy or paste).
+# Note: Render's free Postgres expires 30 days after creation (14-day grace to move the data).
+databases:
+  - name: jallink-db
+    plan: free
+    region: singapore
+    databaseName: jallink
+    user: jallink
+    postgresMajorVersion: "16"
+
 services:
   - type: web
     name: jallink-api
@@ -13,9 +22,11 @@ services:
     autoDeploy: true
     envVars:
       - key: DATABASE_URL
-        sync: false          # you paste the Neon connection string in the Render dashboard
+        fromDatabase:
+          name: jallink-db
+          property: connectionString
       - key: JWT_SECRET
-        generateValue: true  # Render makes a random secret
+        generateValue: true
       - key: DEMO_OTP
         value: "1234"
       - key: NODE_VERSION
