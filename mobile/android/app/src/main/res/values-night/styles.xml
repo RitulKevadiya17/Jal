@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shown while the app process starts: navy + JalLink drop (removed when Flutter draws its first frame). -->
+    <style name="LaunchTheme" parent="@android:style/Theme.Black.NoTitleBar">
+        <item name="android:windowBackground">@drawable/launch_background</item>
+        <item name="android:statusBarColor">@color/jallink_navy</item>
+        <item name="android:navigationBarColor">@color/jallink_navy</item>
+    </style>
+    <!-- Window colour behind Flutter while it initialises: navy, never white. -->
+    <style name="NormalTheme" parent="@android:style/Theme.Black.NoTitleBar">
+        <item name="android:windowBackground">@color/jallink_navy</item>
+        <item name="android:statusBarColor">@color/jallink_navy</item>
+        <item name="android:navigationBarColor">@color/jallink_navy</item>
+    </style>
+</resources>

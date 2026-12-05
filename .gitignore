@@ -1,0 +1,21 @@
+# Flutter
+mobile/.dart_tool/
+mobile/build/
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+mobile/.packages
+mobile/pubspec.lock
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/ios/Pods/
+*.iml
+.idea/
+# Secrets
+.env
+*.keystore
+*.jks
+key.properties
+
+# Update archives
+jallink_update_*.tar
+.env*

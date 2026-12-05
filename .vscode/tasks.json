@@ -1,0 +1,150 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "1. JalLink: setup (first time only)",
+      "type": "shell",
+      "command": "powershell -ExecutionPolicy Bypass -File \"${workspaceFolder}\\setup.ps1\"",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "2. JalLink: flutter doctor",
+      "type": "shell",
+      "command": "flutter doctor -v",
+      "options": {
+        "cwd": "${workspaceFolder}\\mobile"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "3. JalLink: accept Android licences",
+      "type": "shell",
+      "command": "flutter doctor --android-licenses",
+      "options": {
+        "cwd": "${workspaceFolder}\\mobile"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "4. JalLink: get packages",
+      "type": "shell",
+      "command": "flutter pub get",
+      "options": {
+        "cwd": "${workspaceFolder}\\mobile"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "5. JalLink: check code (analyze)",
+      "type": "shell",
+      "command": "flutter analyze",
+      "options": {
+        "cwd": "${workspaceFolder}\\mobile"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "6. JalLink: run tests",
+      "type": "shell",
+      "command": "flutter test",
+      "options": {
+        "cwd": "${workspaceFolder}\\mobile"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "7. JalLink: list devices",
+      "type": "shell",
+      "command": "flutter devices",
+      "options": {
+        "cwd": "${workspaceFolder}\\mobile"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "8. JalLink: run app",
+      "type": "shell",
+      "command": "flutter run",
+      "options": {
+        "cwd": "${workspaceFolder}\\mobile"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "9. JalLink: clean rebuild",
+      "type": "shell",
+      "command": "flutter clean; flutter pub get",
+      "options": {
+        "cwd": "${workspaceFolder}\\mobile"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "10. JalLink: run FAST (release) on phone",
+      "detail": "Real-speed build: no debug overhead. Use this to judge app start time. Hot reload is not available in this mode.",
+      "type": "shell",
+      "command": "flutter run --release",
+      "options": {
+        "cwd": "${workspaceFolder}/mobile"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "11. JalLink: build APK to share",
+      "detail": "Creates mobile/build/app/outputs/flutter-apk/app-release.apk",
+      "type": "shell",
+      "command": "flutter build apk --release",
+      "options": {
+        "cwd": "${workspaceFolder}/mobile"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "12. JalLink: run ONLINE on phone",
+      "detail": "Release build that talks to the server in mobile/api_url.txt",
+      "type": "shell",
+      "command": "$u = (Get-Content -Raw api_url.txt).Trim(); flutter run --release --dart-define=API_URL=$u",
+      "options": {
+        "cwd": "${workspaceFolder}/mobile",
+        "shell": {
+          "executable": "powershell.exe",
+          "args": [
+            "-NoProfile",
+            "-Command"
+          ]
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "13. JalLink: build ONLINE APK to share",
+      "detail": "Creates mobile/build/app/outputs/flutter-apk/app-release.apk pointing at the server",
+      "type": "shell",
+      "command": "$u = (Get-Content -Raw api_url.txt).Trim(); flutter build apk --release --dart-define=API_URL=$u",
+      "options": {
+        "cwd": "${workspaceFolder}/mobile",
+        "shell": {
+          "executable": "powershell.exe",
+          "args": [
+            "-NoProfile",
+            "-Command"
+          ]
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "14. JalLink: publish to GitHub",
+      "detail": "Commits and pushes this folder to github.com/RitulKevadiya17/Jal",
+      "type": "shell",
+      "command": "powershell -ExecutionPolicy Bypass -File \"${workspaceFolder}\\publish.ps1\"",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    }
+  ]
+}

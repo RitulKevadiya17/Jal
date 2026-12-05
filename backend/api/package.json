@@ -1,0 +1,12 @@
+{
+  "name": "jallink-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "JalLink demo API (no dependencies)",
+  "main": "src/server.js",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "migrate": "node src/migrate.js",
+    "start": "node src/migrate.js && node src/server.js"
+  }
+}

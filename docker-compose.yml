@@ -1,0 +1,18 @@
+# Local database for development (Phase 2 backend).
+# Start:  docker compose up -d     ·  Connect: postgres://jallink:jallink@localhost:5432/jallink
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: jallink
+      POSTGRES_USER: jallink
+      POSTGRES_PASSWORD: jallink
+    ports: ["5432:5432"]
+    volumes:
+      - ./backend/db/migrations:/docker-entrypoint-initdb.d:ro
+      - jallink_pg:/var/lib/postgresql/data
+  redis:
+    image: redis:7
+    ports: ["6379:6379"]
+volumes:
+  jallink_pg:

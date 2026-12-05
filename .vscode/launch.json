@@ -1,0 +1,8 @@
+{
+  // Press F5 (or Run > Start Debugging) to run the app with the debugger.
+  "version": "0.2.0",
+  "configurations": [
+    { "name": "JalLink app (debug)", "type": "dart", "request": "launch", "cwd": "mobile", "program": "lib/main.dart" },
+    { "name": "JalLink app (release, real speed)", "type": "dart", "request": "launch", "cwd": "mobile", "program": "lib/main.dart", "flutterMode": "release" }
+  ]
+}
