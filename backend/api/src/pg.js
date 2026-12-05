@@ -52,13 +52,22 @@ function parseArray(s, oid) {
   const num = oid === 1005 || oid === 1007 || oid === 1016 || oid === 1021 || oid === 1022 || oid === 1231;
   return num ? out.map((v) => (v === null ? null : Number(v))) : out;
 }
+// Postgres prints offsets as +05:30, +00 or -03 depending on the server time zone.
+function parseTimestamp(text, noZone) {
+  if (text === 'infinity' || text === '-infinity') return text;
+  let t = text.replace(' ', 'T');
+  if (noZone) t += 'Z';
+  else t = t.replace(/([+-]\d\d)$/, '$1:00').replace(/([+-]\d\d:\d\d):\d\d$/, '$1');
+  const d = new Date(t);
+  return isNaN(d) ? text : d.toISOString();
+}
 function parseValue(text, oid) {
   if (text === null) return null;
   if (oid === 16) return text === 't';
   if (INT.has(oid)) { const n = Number(text); return Number.isSafeInteger(n) ? n : text; }
   if (FLOAT.has(oid)) return Number(text);
   if (JSONT.has(oid)) return JSON.parse(text);
-  if (oid === 1184 || oid === 1114) return new Date(text.replace(' ', 'T') + (oid === 1114 ? 'Z' : '')).toISOString();
+  if (oid === 1184 || oid === 1114) return parseTimestamp(text, oid === 1114);
   if (ARR.has(oid)) return parseArray(text, oid);
   return text; // text, uuid, date (YYYY-MM-DD), time, enums ...
 }
@@ -113,7 +122,7 @@ class Connection {
     sock.on('close', () => this._fail(new Error('connection closed')));
 
     // startup
-    const params = Buffer.from(`user\0${c.user}\0database\0${c.database}\0application_name\0jallink-api\0client_encoding\0UTF8\0\0`);
+    const params = Buffer.from(`user\0${c.user}\0database\0${c.database}\0application_name\0jallink-api\0client_encoding\0UTF8\0DateStyle\0ISO, YMD\0TimeZone\0Asia/Kolkata\0\0`);
     const start = Buffer.alloc(8); start.writeInt32BE(8 + params.length, 0); start.writeInt32BE(196608, 4);
     sock.write(Buffer.concat([start, params]));
     await this._auth();
