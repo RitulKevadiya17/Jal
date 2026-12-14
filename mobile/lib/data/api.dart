@@ -70,14 +70,17 @@ class Api {
 
   bool get hasSession => _token != null;
 
-  Future<dynamic> get(String path) => _send('GET', path);
+  /// [quiet]: no "waking up" message (background lookups such as map addresses).
+  Future<dynamic> get(String path, {bool quiet = false}) => _send('GET', path, null, quiet);
   Future<dynamic> post(String path, [Map<String, dynamic>? body]) => _send('POST', path, body ?? const {});
   Future<dynamic> put(String path, [Map<String, dynamic>? body]) => _send('PUT', path, body ?? const {});
 
-  Future<dynamic> _send(String method, String path, [Map<String, dynamic>? body]) async {
+  Future<dynamic> _send(String method, String path, [Map<String, dynamic>? body, bool quiet = false]) async {
     final uri = Uri.parse('$apiUrl$path');
     // Free servers sleep when idle; the first call can take up to a minute.
-    final slow = Timer(const Duration(seconds: 6), () => showAppMessage('Waking up the server… this can take up to a minute the first time.'));
+    final slow = Timer(const Duration(seconds: 6), () {
+      if (!quiet) showAppMessage('Waking up the server… this can take up to a minute the first time.');
+    });
     try {
       final req = await _client.openUrl(method, uri).timeout(const Duration(seconds: 75));
       req.headers.set(HttpHeaders.acceptHeader, 'application/json');

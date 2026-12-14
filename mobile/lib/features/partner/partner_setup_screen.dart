@@ -7,6 +7,7 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../../data/app_state.dart';
 import '../../data/location.dart';
+import '../common/map_picker.dart';
 
 /// First login of a new delivery-partner number: set up the business.
 /// Creates the fleet owner, the delivery area (circle around a point), prices, time slots and Route 1.
@@ -19,7 +20,6 @@ class PartnerSetupScreen extends ConsumerStatefulWidget {
 class _PartnerSetupScreenState extends ConsumerState<PartnerSetupScreen> {
   final _name = TextEditingController();
   final _business = TextEditingController();
-  final _areaName = TextEditingController();
   final _water = TextEditingController();
   final _vehicleModel = TextEditingController();
   final _vehicleNo = TextEditingController();
@@ -33,11 +33,11 @@ class _PartnerSetupScreenState extends ConsumerState<PartnerSetupScreen> {
   List<(int, int)> _plans = []; // (bottles, validity days)
   List<String> _slotOptions = ['07:00-09:00', '09:00-11:00', '17:00-19:00'];
   final Set<int> _slots = {0};
-  List<double> _radiusOptions = [2, 3, 5, 8];
-  int _radius = 1;
+  List<double> _radiusOptions = [1, 2, 3, 5, 8];
 
-  PickedPlace? _place;
-  bool _loading = true, _locating = false, _saving = false;
+  /// Areas this partner delivers to (each: name, city, centre, radius).
+  final List<_AreaDraft> _areas = [];
+  bool _loading = true, _saving = false;
 
   @override
   void initState() {
@@ -65,7 +65,10 @@ class _PartnerSetupScreenState extends ConsumerState<PartnerSetupScreen> {
 
   @override
   void dispose() {
-    for (final c in [_name, _business, _areaName, _water, _vehicleModel, _vehicleNo, _bankHolder, _bankName, _bankLast4, _ifsc]) {
+    for (final a in _areas) {
+      a.name.dispose();
+    }
+    for (final c in [_name, _business, _water, _vehicleModel, _vehicleNo, _bankHolder, _bankName, _bankLast4, _ifsc]) {
       c.dispose();
     }
     for (final m in _prices.values) {
@@ -86,37 +89,32 @@ class _PartnerSetupScreenState extends ConsumerState<PartnerSetupScreen> {
     return '${h(p[0])} – ${h(p[1])}';
   }
 
-  Future<void> _useGps() async {
-    setState(() => _locating = true);
-    final p = await currentLocation();
+  /// Add a delivery area: map first (GPS or search), then name + radius.
+  Future<void> _addArea({bool gps = false}) async {
+    Place? start;
+    if (gps) {
+      final g = await currentLocation();
+      if (g == null || !mounted) return;
+      start = Place(lat: g.$1, lng: g.$2, fromGps: true);
+    } else if (_areas.isNotEmpty) {
+      start = _areas.last.place;
+    }
     if (!mounted) return;
-    setState(() {
-      _locating = false;
-      if (p != null) _place = p;
-    });
-  }
-
-  Future<void> _chooseArea() async {
-    final p = await pickKnownArea(context);
+    final p = await pickOnMap(context, title: 'Centre of a delivery area', start: start, searchFirst: !gps, radiusKm: 3, confirmLabel: 'Use this as area centre');
     if (p == null || !mounted) return;
-    setState(() {
-      _place = p;
-      if (_areaName.text.trim().isEmpty) _areaName.text = p.label.split(',').first;
-    });
+    setState(() => _areas.add(_AreaDraft(p, TextEditingController(text: p.area.isNotEmpty ? p.area : p.label.split(',').first), 2)));
   }
-
-  bool get _valid => _name.text.trim().length >= 2 && _place != null && _slots.isNotEmpty;
+  bool get _valid => _name.text.trim().length >= 2 && _areas.isNotEmpty && _areas.every((a) => a.name.text.trim().length >= 2) && _slots.isNotEmpty;
 
   Future<void> _submit() async {
     setState(() => _saving = true);
-    final p = _place!;
     final ok = await ref.read(appProvider.notifier).registerPartner({
       'name': _name.text.trim(),
       'businessName': _business.text.trim().isEmpty ? _name.text.trim() : _business.text.trim(),
-      'areaName': _areaName.text.trim().isEmpty ? 'My area' : _areaName.text.trim(),
-      'lat': p.lat,
-      'lng': p.lng,
-      'radiusKm': _radiusOptions[_radius],
+      'areas': [
+        for (final a in _areas)
+          {'name': a.name.text.trim(), 'city': a.place.city, 'lat': a.place.lat, 'lng': a.place.lng, 'radiusKm': _radiusOptions[a.radius]},
+      ],
       'slots': [for (final i in _slots.toList()..sort()) _slotOptions[i]],
       'prices': {
         for (final t in _prices.keys) t: {for (final e in _prices[t]!.entries) '${e.key}': num.tryParse(e.value.text.trim()) ?? 0},
@@ -179,27 +177,39 @@ class _PartnerSetupScreenState extends ConsumerState<PartnerSetupScreen> {
         const FieldLabel('Business name'),
         TextField(controller: _business, decoration: fieldDecoration(context, hint: 'e.g. Mahesh Water Supply (optional)'), textCapitalization: TextCapitalization.words),
 
-        const SectionTitle('Where do you deliver?'),
-        Muted('Customers whose building is inside this circle will see you. Stand at your depot or the centre of your area and use your location.'),
+        const SectionTitle('Areas you deliver to'),
+        Muted('Add every area you deliver to. Customers whose building is inside any of these circles will see you.'),
         const Gap(10),
+        for (var i = 0; i < _areas.length; i++)
+          AppCard(
+            margin: const EdgeInsets.only(bottom: 10),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Row(children: [
+                IconChip(Icons.location_on_rounded, tone: Tone.ok),
+                const SizedBox(width: 10),
+                Expanded(child: Muted(_areas[i].place.full.isNotEmpty ? _areas[i].place.full : _areas[i].place.label, size: 12.5)),
+                IconButton(
+                  icon: Icon(Icons.delete_outline_rounded, color: c.danger),
+                  onPressed: () => setState(() => _areas.removeAt(i).name.dispose()),
+                ),
+              ]),
+              const Gap(8),
+              TextField(controller: _areas[i].name, decoration: fieldDecoration(context, hint: 'Area name, e.g. Adajan'), textCapitalization: TextCapitalization.words, onChanged: (_) => setState(() {})),
+              const Gap(8),
+              ChoiceChips(
+                labels: [for (final r in _radiusOptions) kmText(r)],
+                selected: {_areas[i].radius},
+                onTap: (k) => setState(() => _areas[i].radius = k),
+              ),
+            ]),
+          ),
         AppCard(
           padding: EdgeInsets.zero,
           child: Column(children: [
-            RowTile(
-              icon: Icons.my_location_rounded,
-              title: _locating ? 'Getting your location…' : (_place?.fromGps == true ? 'Location set' : 'Use my current location'),
-              subtitle: _place == null ? 'Most accurate' : '${_place!.label} · ${coordsText(_place!.lat, _place!.lng)}',
-              onTap: _locating ? null : _useGps,
-              chevron: false,
-              trailing: _place?.fromGps == true ? Icon(Icons.check_circle_rounded, color: c.ok) : null,
-            ),
-            RowTile(icon: Icons.list_alt_rounded, title: 'Choose area from list', subtitle: 'If GPS is not available', onTap: _chooseArea),
+            RowTile(icon: Icons.my_location_rounded, title: _areas.isEmpty ? 'Add area at my current location' : 'Add another area at my location', subtitle: 'Stand at your depot or the area centre', onTap: () => _addArea(gps: true)),
+            RowTile(icon: Icons.add_location_alt_outlined, title: 'Add area by searching', subtitle: 'Search an area name, e.g. Adajan, Surat', onTap: _addArea),
           ]),
         ),
-        const FieldLabel('Area name'),
-        TextField(controller: _areaName, decoration: fieldDecoration(context, hint: 'e.g. Waghawadi Road'), textCapitalization: TextCapitalization.words),
-        const FieldLabel('Delivery radius'),
-        ChoiceChips(labels: [for (final r in _radiusOptions) '${r == r.roundToDouble() ? r.round() : r} km'], selected: {_radius}, onTap: (i) => setState(() => _radius = i)),
 
         const SectionTitle('Your prices'),
         Muted('Price for the whole plan, in rupees. Premium is for customers on the 2nd floor and above.'),
@@ -256,4 +266,11 @@ class _PartnerSetupScreenState extends ConsumerState<PartnerSetupScreen> {
       ],
     );
   }
+}
+
+class _AreaDraft {
+  _AreaDraft(this.place, this.name, this.radius);
+  final Place place;
+  final TextEditingController name;
+  int radius;
 }

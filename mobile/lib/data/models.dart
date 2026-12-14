@@ -39,10 +39,10 @@ class PlanOption {
 }
 
 class Address {
-  const Address({required this.label, required this.line1, required this.area, required this.floor, this.note, this.lat = 21.7600, this.lng = 72.1500, this.landmark});
+  const Address({required this.label, required this.line1, required this.area, required this.floor, this.note, this.lat = 21.7600, this.lng = 72.1500, this.landmark, this.city, this.pincode});
   final String label, line1, area;
   final int floor;
-  final String? note, landmark;
+  final String? note, landmark, city, pincode;
   final double lat, lng;
   String get floorText => floor == 0 ? 'Ground floor' : '${_ord(floor)} floor';
   static String _ord(int n) => n == 1 ? '1st' : n == 2 ? '2nd' : n == 3 ? '3rd' : '${n}th';

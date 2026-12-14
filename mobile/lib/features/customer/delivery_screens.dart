@@ -371,7 +371,7 @@ class DeliveryDetailsScreen extends ConsumerWidget {
         ListGroup(children: [
           RowTile(
             leading: Avatar(s.partner?.initials ?? 'RP'),
-            title: s.partner?.name ?? 'Ramesh Patel',
+            title: s.partner?.name ?? 'Your delivery partner',
             subtitle: 'Your delivery partner',
             onTap: () => context.push('/c/partner/${s.partnerId ?? 'p1'}'),
           ),
@@ -431,8 +431,8 @@ class _ReportIssueScreenState extends ConsumerState<ReportIssueScreen> {
         child: Text(_needsPhoto && !_photo ? 'Add a photo to send' : 'Send report'),
       ),
       children: [
-        const AppCard(
-          child: RowTile(icon: Icons.water_drop_outlined, tone: Tone.sky, title: 'Today, delivered 9:12 AM', subtitle: '1 bottle · Ramesh Patel', trailing: Pill('Until 12:12 PM', tone: Tone.gold)),
+        AppCard(
+          child: RowTile(icon: Icons.water_drop_outlined, tone: Tone.sky, title: 'Latest delivery', subtitle: ref.watch(appProvider.select((s) => s.partner?.name)) ?? 'Your delivery partner', trailing: const Pill('Report within 3 hours', tone: Tone.gold)),
         ),
         const FieldLabel('What went wrong?'),
         ChoiceChips(labels: _labels, selected: _reasons, onTap: (i) => setState(() => _reasons.contains(i) ? _reasons.remove(i) : _reasons.add(i))),
@@ -450,7 +450,7 @@ class _ReportIssueScreenState extends ConsumerState<ReportIssueScreen> {
         ),
         const FieldLabel('Anything else? (optional)'),
         TextField(controller: _note, maxLines: 3, decoration: fieldDecoration(context, hint: 'What happened')),
-        const Hint('Ramesh and JalLink support both see this. Most reports are resolved within 24 hours.'),
+        const Hint('Your delivery partner and JalLink support both see this. Most reports are resolved within 24 hours.'),
       ],
     );
   }

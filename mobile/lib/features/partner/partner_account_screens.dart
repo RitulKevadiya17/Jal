@@ -6,6 +6,8 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../../data/api.dart';
 import '../../data/app_state.dart';
+import '../../data/location.dart';
+import '../common/map_picker.dart';
 import 'today_screens.dart';
 
 const _card = Color(0xFF0C2445);
@@ -117,8 +119,10 @@ class PartnerProfileDetailScreen extends ConsumerWidget {
   const PartnerProfileDetailScreen({super.key});
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final owner = ref.watch(appProvider.select((s) => s.isOwner));
-    final name = owner ? 'Ramesh Patel' : 'Suresh Patil';
+    final s = ref.watch(appProvider);
+    final owner = s.isOwner;
+    final name = isOnline ? s.memberName : (owner ? 'Ramesh Patel' : 'Suresh Patil');
+    final phone = isOnline ? '+91 ${s.phone.replaceFirst('+91', '')}' : '+91 98765 43210';
     return AppPage(
       title: 'My Profile',
       children: [
@@ -141,7 +145,7 @@ class PartnerProfileDetailScreen extends ConsumerWidget {
                       const Pill('Verified Partner', tone: Tone.ok, icon: Icons.check_circle_rounded),
                       const Gap(8),
                       Text('Partner ID', style: TextStyle(color: c.muted, fontSize: 12.5)),
-                      Text(owner ? 'JLDP0123' : 'JLDP0456', style: TextStyle(color: c.text, fontSize: 16, fontWeight: FontWeight.w600)),
+                      Text(isOnline ? s.memberCode : (owner ? 'JLDP0123' : 'JLDP0456'), style: TextStyle(color: c.text, fontSize: 16, fontWeight: FontWeight.w600)),
                     ]),
                   ),
                 ]),
@@ -156,16 +160,14 @@ class PartnerProfileDetailScreen extends ConsumerWidget {
             ),
             const Gap(10),
             ListGroup(children: [
-              _Field(Icons.call_rounded, 'Mobile Number', '+91 98765 43210', onTap: () {}),
-              _Field(Icons.mail_rounded, 'Email ID', owner ? 'ramesh.patel@example.com' : 'suresh.p@example.com', onTap: () {}),
-              _Field(Icons.calendar_month_rounded, 'Date of Joining', '15 Oct 2024', onTap: () {}),
-              _Field(Icons.call_rounded, 'Emergency Contact', '+91 91234 56780', onTap: () {}),
+              _Field(Icons.call_rounded, 'Mobile Number', phone, onTap: () {}),
+              _Field(Icons.badge_rounded, 'Role', owner ? 'Fleet owner' : 'Rider'),
+              _Field(Icons.route_rounded, 'Route', isOnline ? s.routeName : (owner ? 'Route 12' : 'Route 7')),
             ]),
             SectionTitle('Personal Information'),
             ListGroup(children: [
               _Field(Icons.person_rounded, 'Full Name', name),
-              const _Field(Icons.cake_rounded, 'Date of Birth', '03 Dec 1993'),
-              const _Field(Icons.location_on_rounded, 'Address', 'Bhavnagar, Gujarat'),
+              _Field(Icons.location_on_rounded, 'Delivery areas', isOnline ? (s.areas.isEmpty ? '—' : s.areas.map((a) => a.$2).join(', ')) : 'Bhavnagar, Gujarat'),
             ]),
           ]);
         }),
@@ -248,69 +250,93 @@ class VehiclesScreen extends StatelessWidget {
 // =====================================================================
 class DeliveryAreaScreen extends ConsumerWidget {
   const DeliveryAreaScreen({super.key});
+
+  Future<void> _add(BuildContext context, WidgetRef ref) async {
+    final p = await pickOnMap(context, title: 'Centre of a delivery area', searchFirst: true, radiusKm: 3, confirmLabel: 'Use this as area centre');
+    if (p == null || !context.mounted) return;
+    final name = TextEditingController(text: p.area.isNotEmpty ? p.area : p.label.split(',').first);
+    var radius = 2;
+    const options = [1.0, 2.0, 3.0, 5.0, 8.0];
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: Colors.white,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => Theme(
+        data: AppTheme.light,
+        child: StatefulBuilder(
+          builder: (ctx, set) => Padding(
+            padding: EdgeInsets.fromLTRB(20, 0, 20, 20 + MediaQuery.of(ctx).viewInsets.bottom),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Text('New delivery area', style: sora(20, color: ctx.c.text)),
+              const SizedBox(height: 6),
+              Muted(p.full.isNotEmpty ? p.full : p.label, size: 13),
+              const SizedBox(height: 12),
+              TextField(controller: name, decoration: fieldDecoration(ctx, hint: 'Area name'), textCapitalization: TextCapitalization.words),
+              const SizedBox(height: 10),
+              ChoiceChips(labels: [for (final r in options) kmText(r)], selected: {radius}, onTap: (i) => set(() => radius = i)),
+              const SizedBox(height: 16),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add area')),
+            ]),
+          ),
+        ),
+      ),
+    );
+    if (ok != true || name.text.trim().length < 2) return;
+    final done = await ref.read(appProvider.notifier).addArea(name.text.trim(), p.city, p.lat, p.lng, options[radius]);
+    if (done && context.mounted) toast(context, '${name.text.trim()} added. Customers there can now find you.');
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(appProvider);
-    final zone = isOnline ? (s.serviceArea ?? '—') : 'Bhavnagar - West';
+    final c = context.c;
+    if (!isOnline) {
+      return const AppPage(title: 'My Delivery Area', children: [
+        ListGroup(children: [
+          _Field(Icons.location_on_rounded, 'Assigned Zone', 'Bhavnagar - West'),
+          _Field(Icons.route_rounded, 'Assigned Route', 'Route 12'),
+        ]),
+      ]);
+    }
     return AppPage(
       title: 'My Delivery Area',
+      bottom: s.isOwner ? FilledButton.icon(onPressed: () => _add(context, ref), icon: const Icon(Icons.add_location_alt_outlined), label: const Text('Add a delivery area')) : null,
       children: [
-        Builder(builder: (context) {
-          final c = context.c;
-          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Container(
-              height: 200,
-              decoration: BoxDecoration(color: const Color(0xFFE8EEF5), borderRadius: BorderRadius.circular(16)),
-              clipBehavior: Clip.antiAlias,
-              child: CustomPaint(
-                painter: _ZonePainter(const Color(0xFF2F7BEF)),
-                child: Stack(children: [
-                  const Align(alignment: Alignment(0.35, -0.45), child: Pill('Your Zone', tone: Tone.primary, solid: true)),
-                  Align(
-                    alignment: Alignment.bottomLeft,
-                    child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.fromLTRB(14, 24, 14, 12),
-                      decoration: const BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x00FFFFFF), Color(0xE6FFFFFF)])),
-                      child: Text(zone, style: sora(19, color: c.text)),
-                    ),
-                  ),
-                ]),
-              ),
+        Muted(s.isOwner
+            ? 'Customers whose building is inside any of these areas can find you and send a request.'
+            : 'Areas your team delivers to. Only the fleet owner can change them.'),
+        const Gap(12),
+        if (s.areas.isEmpty) const Muted('No delivery areas yet.'),
+        ListGroup(children: [
+          for (final a in s.areas)
+            RowTile(
+              icon: Icons.location_on_rounded,
+              tone: Tone.ok,
+              title: [a.$2, if (a.$3.isNotEmpty && a.$3 != a.$2) a.$3].join(', '),
+              subtitle: 'Radius ${kmText(a.$4)}',
+              chevron: false,
+              trailing: s.isOwner && s.areas.length > 1
+                  ? IconButton(
+                      icon: Icon(Icons.delete_outline_rounded, color: c.danger),
+                      onPressed: () async {
+                        final yes = await confirmSheet(context, title: 'Remove ${a.$2}?', body: 'New customers there will no longer see you. Existing customers keep their deliveries.', confirm: 'Remove', danger: true);
+                        if (yes) await ref.read(appProvider.notifier).removeArea(a.$1);
+                      },
+                    )
+                  : null,
             ),
-            const Gap(12),
-            ListGroup(children: [
-              _Field(Icons.location_on_rounded, isOnline ? 'Delivery area (radius)' : 'Assigned Zone', zone),
-              _Field(Icons.route_rounded, 'Assigned Route', isOnline ? s.routeName : 'Route 12'),
-              _Field(Icons.groups_rounded, isOnline ? "Today's stops" : 'Total Assigned Customers', isOnline ? '${s.stops.length} stops' : '128 Customers'),
-            ]),
-            const Gap(12),
-            AppCard(
-              color: const Color(0xFFEAF2FE),
-              onTap: () => context.go('/p/today'),
-              child: Row(children: [
-                const IconSquare(Icons.contact_page_rounded, color: Color(0xFF1AA7E8), size: 46),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('View Customer List', style: TextStyle(fontWeight: FontWeight.w700, color: c.text)),
-                    const Muted('See the customers in your route', size: 12.5),
-                  ]),
-                ),
-                Icon(Icons.chevron_right_rounded, color: c.text),
-              ]),
-            ),
-            const Hint('Customers can only choose you if their address is inside this zone. Zone changes need JalLink approval.'),
-          ]);
-        }),
+        ]),
+        const Gap(12),
+        ListGroup(children: [
+          _Field(Icons.route_rounded, 'Your route', s.routeName),
+          _Field(Icons.groups_rounded, "Today's stops", '${s.stops.length} stops'),
+        ]),
       ],
     );
   }
 }
 
-// =====================================================================
-// P18 My manager
-// =====================================================================
 class ManagerScreen extends StatelessWidget {
   const ManagerScreen({super.key});
   @override
@@ -327,23 +353,22 @@ class ManagerScreen extends StatelessWidget {
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('Harshit Patel', style: sora(19, color: c.text)),
+                    Text(isOnline ? 'JalLink Support' : 'Harshit Patel', style: sora(19, color: c.text)),
                     const Gap(4),
                     const Pill('Your Assigned Manager', tone: Tone.ok, icon: Icons.check_circle_rounded),
                     const Gap(8),
                     Text('Manager ID', style: TextStyle(color: c.muted, fontSize: 12.5)),
-                    Text('MGR001', style: TextStyle(color: c.text, fontWeight: FontWeight.w600)),
+                    Text(isOnline ? 'Assigned when you go live' : 'MGR001', style: TextStyle(color: c.text, fontWeight: FontWeight.w600)),
                   ]),
                 ),
               ]),
             ),
             const Gap(10),
             ListGroup(children: [
-              _Field(Icons.call_rounded, 'Mobile Number', '+91 98765 11111',
-                  trailing: IconButton.filledTonal(onPressed: () => toast(context, 'Calling Harshit…'), icon: Icon(Icons.call_rounded, color: c.primary))),
+              _Field(Icons.call_rounded, 'Mobile Number', isOnline ? 'Not assigned yet' : '+91 98765 11111',
+                  trailing: IconButton.filledTonal(onPressed: () => toast(context, isOnline ? 'A manager is assigned when JalLink goes live' : 'Calling Harshit…'), icon: Icon(Icons.call_rounded, color: c.primary))),
               _Field(Icons.mail_rounded, 'Message on WhatsApp', 'Chat with your manager',
                   trailing: IconButton.filledTonal(onPressed: () => toast(context, 'Opening WhatsApp…'), icon: const Icon(Icons.chat_rounded, color: Color(0xFF25D366)))),
-              const _Field(Icons.location_on_rounded, 'Assigned Zone', 'Bhavnagar - West'),
             ]),
             const InfoBox('For any delivery, customer, payment or app-related issue, please contact your manager first.'),
           ]);
@@ -516,30 +541,6 @@ class AboutScreen extends ConsumerWidget {
   }
 }
 
-class _ZonePainter extends CustomPainter {
-  _ZonePainter(this.color);
-  final Color color;
-  @override
-  void paint(Canvas canvas, Size s) {
-    final p = Path()
-      ..moveTo(s.width * .17, s.height * .2)
-      ..lineTo(s.width * .65, s.height * .13)
-      ..lineTo(s.width * .85, s.height * .5)
-      ..lineTo(s.width * .7, s.height * .86)
-      ..lineTo(s.width * .25, s.height * .82)
-      ..lineTo(s.width * .11, s.height * .52)
-      ..close();
-    canvas.drawPath(p, Paint()..color = color.withValues(alpha: 0.18));
-    canvas.drawPath(p, Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2);
-    canvas.drawCircle(Offset(s.width * .48, s.height * .48), 7, Paint()..color = color);
-  }
-
-  @override
-  bool shouldRepaint(covariant _ZonePainter old) => old.color != color;
-}
 
 // =====================================================================
 // How the two apps connect (one order, both sides)
@@ -547,9 +548,9 @@ class _ZonePainter extends CustomPainter {
 class HowAppsConnectScreen extends StatelessWidget {
   const HowAppsConnectScreen({super.key});
   static const _steps = [
-    ('Chooses Ramesh Patel and buys a plan', 'New customer appears; Ramesh puts them on a route'),
+    ('Chooses a partner and buys a plan', 'New customer request appears; the owner accepts and picks a rider'),
     ('Sets delivery days; skips before 8 PM', '8 PM cut-off builds tomorrow\'s round; skips show "Skipped"'),
-    ('Gets "Ramesh is on the way"', 'Rider starts the route'),
+    ('Gets "Your partner is on the way"', 'Rider starts the route'),
     ('Shows QR or 4-digit code', 'Rider scans it and marks delivered'),
     ('Jars left drops; 3-hour issue window opens', 'Pay goes to Processing for the same 3 hours'),
     ('Reports a problem (optional)', 'Sees the issue; pay on hold until fixed'),

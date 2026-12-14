@@ -23,8 +23,9 @@ const DEPOT = { lat: 21.7620, lng: 72.1460 };           // partner's area centre
 
   // 1. New customer: nobody delivers here yet
   const c = await login('9000000001', 'customer'); ok(c.isNew, 'new customer');
-  let me = await call('POST', '/me/address', { name: 'Riya Shah', line1: 'Flat 7, Om Residency', area: 'Waghawadi Road, Bhavnagar 364002', ...HOME, floor: 1 }, c.token);
-  ok(me.address && me.user.name === 'Riya Shah', 'address + name saved');
+  let me = await call('POST', '/me/address', { name: 'Riya Shah', line1: 'Flat 7, Om Residency', line2: 'Waghawadi Road', city: 'Bhavnagar', pincode: '364002', ...HOME, floor: 1 }, c.token);
+  ok(me.address && me.user.name === 'Riya Shah' && me.address.area === 'Waghawadi Road, Bhavnagar 364002', 'address + name saved: ' + me.address.area);
+  ok((await call('GET', '/areas', null, c.token)).length === 0, 'no served areas yet');
   let list = await call('GET', '/partners', null, c.token); ok(!list.served && list.partners.length === 0, 'no partner serves this area yet');
   await call('POST', '/waitlist', {}, c.token); ok(true, 'customer joined waitlist');
 
@@ -33,14 +34,15 @@ const DEPOT = { lat: 21.7620, lng: 72.1460 };           // partner's area centre
   let err; try { await call('GET', '/partner/me', null, o.token); } catch (e) { err = e; } ok(err && err.status === 409, 'partner screens blocked until setup');
   const setup = await call('GET', '/partner/setup', null, o.token); ok(setup.plans.length === 3, 'setup form gets plans + suggested prices');
   const reg = await call('POST', '/partner/register', {
-    name: 'Mahesh Bhatt', businessName: 'Mahesh Water Supply', areaName: 'Waghawadi Road', ...DEPOT, radiusKm: 3,
+    name: 'Mahesh Bhatt', businessName: 'Mahesh Water Supply', areas: [{ name: 'Waghawadi Road', city: 'Bhavnagar', ...DEPOT, radiusKm: 3 }],
     prices: { standard: { 11: 320, 18: 500, 27: 730 }, premium: { 11: 370, 18: 580, 27: 850 } },
     slots: ['07:00-09:00', '17:00-19:00'], vehicleModel: 'Tata Ace', vehicleNo: 'GJ04 AB 1234', waterSource: 'Own RO plant',
     bank: { holder: 'Mahesh Bhatt', name: 'SBI', accountLast4: '4321', ifsc: 'SBIN0001234' },
   }, o.token);
   const ot = reg.token; let ps = reg.state;
   ok(ps.isOwner && ps.partner.name === 'Mahesh Water Supply' && ps.riders.length === 1, 'partner registered, owner on Route 1');
-  ok(ps.area && ps.area.radiusKm === 3, 'service area 3 km saved');
+  ok(ps.area && ps.area.radiusKm === 3 && ps.areas.length === 1, 'service area 3 km saved');
+  const served = await call('GET', '/areas', null, c.token); ok(served.length === 1 && served[0].name === 'Waghawadi Road' && served[0].city === 'Bhavnagar', 'served areas list: ' + served.map((a) => a.name + ', ' + a.city));
   try { await call('POST', '/partner/register', { name: 'X', ...DEPOT }, ot); err = null; } catch (e) { err = e; } ok(err, 'cannot register twice');
 
   me = await call('GET', '/me', null, c.token); ok(me.unread >= 1, 'waitlisted customer notified');
@@ -81,8 +83,16 @@ const DEPOT = { lat: 21.7620, lng: 72.1460 };           // partner's area centre
 
   // 7. Second customer far away: waitlist only
   const c2 = await login('9000000002', 'customer');
-  await call('POST', '/me/address', { name: 'Far Customer', line1: 'House 1', area: 'Sihor 364240', lat: 21.71, lng: 71.96, floor: 0 }, c2.token);
+  me = await call('POST', '/me/address', { name: 'Far Customer', line1: 'House 1', line2: 'Station Road', city: 'Sihor', lat: 21.71, lng: 71.96, floor: 0 }, c2.token);
+  ok(me.address.area === 'Station Road, Sihor', 'address without pincode ok: ' + me.address.area);
   list = await call('GET', '/partners', null, c2.token); ok(!list.served, 'far customer: not served');
+  await call('POST', '/waitlist', {}, c2.token);
+  ps = await call('POST', '/partner/areas', { name: 'Sihor', city: 'Sihor', lat: 21.712, lng: 71.962, radiusKm: 2 }, ot); ok(ps.areas.length === 2, 'partner adds second area (Sihor)');
+  list = await call('GET', '/partners', null, c2.token); ok(list.served && list.partners[0].name === 'Mahesh Water Supply', 'Sihor customer now finds Mahesh (' + list.partners[0].area + ')');
+  ok((await call('GET', '/notifications', null, c2.token)).some((n) => /now serves/.test(n.title)), 'Sihor waitlist notified');
+  ps = await call('POST', `/partner/areas/${ps.areas[1].id}/remove`, {}, ot); ok(ps.areas.length === 1, 'area removed');
+  try { await call('POST', `/partner/areas/${ps.areas[0].id}/remove`, {}, ot); err = null; } catch (e) { err = e; } ok(err, 'cannot remove last area');
+  try { await call('GET', '/geo/reverse?lat=21.76&lng=72.15', null, c.token); ok(true, 'reverse geocode works'); } catch (e) { ok(e.status === 503, 'geo lookup fails gracefully when offline (' + e.status + ')'); }
   console.log('\nALL GOOD');
   db.end();
 })().catch((e) => { console.error('FAIL', e.message); db.end(); process.exit(1); });

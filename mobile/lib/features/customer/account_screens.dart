@@ -334,7 +334,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         ),
         const FieldLabel('Business Address'),
         TextFormField(
-          initialValue: 'Shop No. 12, Shree Complex,\nWaghawadi Road, Bhavnagar, Gujarat',
+          initialValue: isOnline ? [ref.read(appProvider).address?.line1, ref.read(appProvider).address?.area].whereType<String>().join(',\n') : 'Shop No. 12, Shree Complex,\nWaghawadi Road, Bhavnagar, Gujarat',
           maxLines: 2,
           decoration: fieldDecoration(context, prefix: const Icon(Icons.location_on_outlined)),
         ),
@@ -452,7 +452,7 @@ class BusinessListingScreen extends ConsumerWidget {
                 Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Icon(Icons.location_on_rounded, size: 18, color: c.primary),
                   const SizedBox(width: 6),
-                  Expanded(child: Text('Shop No. 12, Shree Complex, Waghawadi Road, Bhavnagar, Gujarat', style: TextStyle(color: c.text, fontSize: 13))),
+                  Expanded(child: Text(isOnline ? [ref.watch(appProvider).address?.line1, ref.watch(appProvider).address?.area].whereType<String>().join(', ') : 'Shop No. 12, Shree Complex, Waghawadi Road, Bhavnagar, Gujarat', style: TextStyle(color: c.text, fontSize: 13))),
                 ]),
                 const Gap(4),
                 Row(children: [
@@ -547,6 +547,7 @@ class AddressesScreen extends ConsumerWidget {
               if (a.note != null) ...[const Gap(4), Muted('Note for partner: ${a.note}')],
             ]),
           ),
+        if (!isOnline) ...[
         const Gap(10),
         AppCard(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -557,6 +558,7 @@ class AddressesScreen extends ConsumerWidget {
             Text('Ground floor · Standard rates', style: TextStyle(fontSize: 13, color: c.text)),
           ]),
         ),
+        ],
         const Hint("A plan delivers to one address. You can't delete the address an active plan uses."),
       ],
     );

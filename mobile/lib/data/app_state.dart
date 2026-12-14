@@ -67,6 +67,7 @@ class AppState {
     this.businessName,
     this.loading = false,
     this.invites = const [],
+    this.areas = const [],
     this.serviceArea,
   });
 
@@ -117,6 +118,8 @@ class AppState {
   final bool loading;
   /// Riders the owner added who haven't logged in yet: (inviteId, name, phone).
   final List<(String, String, String)> invites;
+  /// Partner delivery areas: (id, name, city, radiusKm).
+  final List<(String, String, String, double)> areas;
   /// Partner's delivery area, e.g. 'Waghawadi Road · 3 km'.
   final String? serviceArea;
 
@@ -187,6 +190,7 @@ class AppState {
     String? businessName,
     bool? loading,
     List<(String, String, String)>? invites,
+    List<(String, String, String, double)>? areas,
     String? serviceArea,
   }) =>
       AppState(
@@ -243,6 +247,7 @@ class AppState {
         businessName: businessName ?? this.businessName,
         loading: loading ?? this.loading,
         invites: invites ?? this.invites,
+        areas: areas ?? this.areas,
         serviceArea: serviceArea ?? this.serviceArea,
       );
 }
@@ -334,6 +339,12 @@ class AppController extends Notifier<AppState> {
       state = state.copyWith(loading: false);
     }
   }
+
+  /// Fleet owner adds a delivery area (centre from the map).
+  Future<bool> addArea(String name, String city, double lat, double lng, double radiusKm) =>
+      _call(() => _api.post('/partner/areas', {'name': name, 'city': city, 'lat': lat, 'lng': lng, 'radiusKm': radiusKm}), partner: true);
+
+  Future<bool> removeArea(String id) => _call(() => _api.post('/partner/areas/$id/remove'), partner: true);
 
   /// Fleet owner adds a rider by phone number.
   Future<bool> addRider(String name, String phone, {String? vehicleNo}) =>
@@ -467,6 +478,7 @@ class AppController extends Notifier<AppState> {
       bank: bank == null ? '' : '${bank['name']}|${bank['last4']}|${bank['holder']}|${bank['ifsc']}',
       invites: [for (final x in ((j['invites'] as List?) ?? const [])) ('${x['id']}', '${x['name']}', '${x['phone']}')],
       serviceArea: j['area'] == null ? null : '${j['area']['name']} · ${_km(j['area']['radiusKm'])} km',
+      areas: [for (final a in ((j['areas'] as List?) ?? const [])) ('${a['id']}', '${a['name']}', '${a['city'] ?? ''}', (a['radiusKm'] as num).toDouble())],
     );
   }
 
@@ -577,6 +589,7 @@ class AppController extends Notifier<AppState> {
     if (isOnline) {
       return _call(() => _api.post('/me/address', {
             'name': name, 'line1': a.line1, 'area': a.area, 'landmark': a.landmark, 'floor': a.floor, 'lat': a.lat, 'lng': a.lng,
+            'line2': a.area.split(',').first.trim(), if (a.city != null && a.city!.isNotEmpty) 'city': a.city, if (a.pincode != null) 'pincode': a.pincode,
           }));
     }
     state = state.copyWith(address: a, tier: _rules.tierForFloor(a.floor), name: name);

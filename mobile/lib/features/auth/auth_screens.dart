@@ -12,6 +12,7 @@ import '../../data/app_state.dart';
 import '../../data/location.dart';
 import '../../data/connection.dart';
 import '../../data/models.dart';
+import '../common/map_picker.dart';
 
 const _teal = Color(0xFF3FD8D2);
 const _authGradient = LinearGradient(colors: [Color(0xFF52E5DC), Color(0xFF1592C4)]);
@@ -479,7 +480,7 @@ class _AddressSetupScreenState extends ConsumerState<AddressSetupScreen> {
   bool _located = false;
   bool _outside = false; // offline demo: pretend the pin is outside every partner's area
   bool _saving = false, _locating = false;
-  PickedPlace? _place; // online: the real pin
+  Place? _place; // online: the real pin
 
   @override
   void dispose() {
@@ -490,6 +491,7 @@ class _AddressSetupScreenState extends ConsumerState<AddressSetupScreen> {
     super.dispose();
   }
 
+  /// Option 1: GPS, then the map to fine-tune the pin.
   Future<void> _useGps() async {
     final ok = await confirmSheet(context,
         title: 'Use your location?',
@@ -498,24 +500,26 @@ class _AddressSetupScreenState extends ConsumerState<AddressSetupScreen> {
         cancel: 'Not now');
     if (!ok || !mounted) return;
     setState(() => _locating = true);
-    final p = await currentLocation();
+    final g = await currentLocation();
     if (!mounted) return;
-    setState(() {
-      _locating = false;
-      if (p != null) {
-        _place = p;
-        _located = true;
-      }
-    });
+    setState(() => _locating = false);
+    if (g == null) return;
+    await _openMap(Place(lat: g.$1, lng: g.$2, fromGps: true), search: false);
   }
 
-  Future<void> _chooseArea() async {
-    final p = await pickKnownArea(context);
+  /// Option 2: search the address (or pick an area where partners deliver), then the map.
+  Future<void> _manual() => _openMap(_place, search: true);
+
+  Future<void> _openMap(Place? start, {required bool search}) async {
+    final areas = await servedAreas();
+    if (!mounted) return;
+    final p = await pickOnMap(context, title: 'Set your delivery location', start: start, searchFirst: search, suggestions: areas);
     if (p == null || !mounted) return;
     setState(() {
       _place = p;
       _located = true;
-      _area.text = p.label;
+      _area.text = p.areaLine.isNotEmpty ? p.areaLine : p.label;
+      if (_flat.text.trim().isEmpty && p.street.isNotEmpty) _flat.text = p.street;
     });
   }
 
@@ -539,6 +543,8 @@ class _AddressSetupScreenState extends ConsumerState<AddressSetupScreen> {
                       label: 'Home',
                       line1: _flat.text,
                       area: isOnline ? _area.text.trim() : (_outside ? 'Sihor 364240' : 'Waghawadi Road, Bhavnagar 364002'),
+                      city: isOnline ? _place?.city : null,
+                      pincode: isOnline ? _place?.pincode : null,
                       floor: _floor,
                       landmark: _landmark.text.trim().isEmpty ? null : _landmark.text.trim(),
                       // Online: the real pin. Offline demo: Waghawadi Road (served) or Sihor (not served).
@@ -563,22 +569,35 @@ class _AddressSetupScreenState extends ConsumerState<AddressSetupScreen> {
         TextField(controller: _name, decoration: fieldDecoration(context), textCapitalization: TextCapitalization.words, onChanged: (_) => setState(() {})),
         const FieldLabel('Address'),
         if (isOnline) ...[
-          AppCard(
-            padding: EdgeInsets.zero,
-            child: Column(children: [
-              RowTile(
-                icon: Icons.my_location_rounded,
-                title: _locating ? 'Getting your location…' : (_place?.fromGps == true ? 'Pin placed at your location' : 'Use my current location'),
-                subtitle: _place == null ? 'Stand at your building for the best pin' : '${_place!.label} · ${coordsText(_place!.lat, _place!.lng)}',
-                onTap: _locating ? null : _useGps,
-                chevron: false,
-                trailing: _place?.fromGps == true ? Icon(Icons.check_circle_rounded, color: c.ok) : null,
-              ),
-              RowTile(icon: Icons.list_alt_rounded, title: 'Choose area from list', subtitle: 'If GPS is not available', onTap: _chooseArea),
-            ]),
-          ),
+          if (_place != null)
+            AppCard(
+              child: Row(children: [
+                IconChip(Icons.location_on_rounded, tone: Tone.primary),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(_place!.label, style: TextStyle(fontWeight: FontWeight.w700, color: c.text)),
+                    if (_place!.full.isNotEmpty) Muted(_place!.full, size: 12.5),
+                  ]),
+                ),
+                TextButton(onPressed: () => _openMap(_place, search: false), child: const Text('Change')),
+              ]),
+            )
+          else
+            AppCard(
+              padding: EdgeInsets.zero,
+              child: Column(children: [
+                RowTile(
+                  icon: Icons.my_location_rounded,
+                  title: _locating ? 'Getting your location…' : 'Use my current location',
+                  subtitle: 'Then check the pin on the map',
+                  onTap: _locating ? null : _useGps,
+                ),
+                RowTile(icon: Icons.edit_location_alt_outlined, title: 'Enter address manually', subtitle: 'Search your society, street or area', onTap: _manual),
+              ]),
+            ),
           const Gap(10),
-          TextField(controller: _area, decoration: fieldDecoration(context, hint: 'Area, city, pincode (e.g. Waghawadi Road, Bhavnagar 364002)'), onChanged: (_) => setState(() {})),
+          TextField(controller: _area, decoration: fieldDecoration(context, hint: 'Area, city, pincode'), onChanged: (_) => setState(() {})),
         ] else ...[
         AppCard(
           padding: EdgeInsets.zero,

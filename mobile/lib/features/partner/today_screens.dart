@@ -191,7 +191,7 @@ class _PartnerTodayScreenState extends ConsumerState<PartnerTodayScreen> {
             icon: Icons.location_on_rounded,
             label: 'Route',
             value: isOnline ? s.routeName : (owner ? 'Route 12' : 'Route 7'),
-            sub: 'Bhavnagar West',
+            sub: isOnline ? (s.serviceArea ?? '') : 'Bhavnagar West',
             onTap: () => context.push('/p/area'),
           ),
         ),

@@ -344,7 +344,7 @@ class CheckoutScreen extends ConsumerWidget {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text('${s.tier.name == 'premium' ? 'Premium' : 'Standard'} · ${s.plan.jars} bottles · ${s.plan.validityDays} days',
                     style: TextStyle(fontWeight: FontWeight.w600, color: c.text)),
-                Muted(s.partner?.name ?? 'Ramesh Patel'),
+                Muted(s.partner?.name ?? ''),
               ]),
             ),
             TextButton(onPressed: () => context.pop(), child: const Text('Change')),

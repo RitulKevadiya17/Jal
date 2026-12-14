@@ -71,10 +71,10 @@ class HomeHeader extends ConsumerWidget {
             if (active)
               InkWell(
                 onTap: () => context.push('/c/addresses'),
-                child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(Icons.location_on_rounded, color: Colors.white, size: 13),
-                  SizedBox(width: 2),
-                  Flexible(child: Text('Bhavnagar, Gujarat', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: Colors.white, fontSize: 11.5))),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  const Icon(Icons.location_on_rounded, color: Colors.white, size: 13),
+                  const SizedBox(width: 2),
+                  Flexible(child: Text(ref.watch(appProvider.select((s) => s.address?.area)) ?? 'Set your address', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 11.5))),
                   Icon(Icons.keyboard_arrow_down_rounded, color: Colors.white, size: 15),
                 ]),
               ),
@@ -901,7 +901,7 @@ class _WaitingCard extends ConsumerWidget {
         ]),
         const Gap(8),
         Hint(isOnline
-            ? 'Ramesh gets this request on his phone right away. This screen updates when he answers (pull down to refresh).'
+            ? '${ref.watch(appProvider.select((s) => s.partner?.name)) ?? 'Your delivery partner'} gets this request on their phone right away. This screen updates when they answer (pull down to refresh).'
             : 'Demo: Account › Logout › "I deliver water" › Use demo code. Ramesh sees your request on Today and can accept it. Then log back in with the same number.'),
       ]),
     );
