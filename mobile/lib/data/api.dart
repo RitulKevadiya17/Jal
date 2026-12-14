@@ -4,11 +4,9 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
-/// Server address, set at build time:
-///   flutter run --dart-define=API_URL=https://jallink-api.onrender.com
-/// Empty = offline demo on sample data (no server).
-const apiUrl = String.fromEnvironment('API_URL');
-bool get isOnline => apiUrl.isNotEmpty;
+/// Server address. Default: the live test server. For a local server build with
+///   flutter run --dart-define=API_URL=http://localhost:8080
+const apiUrl = String.fromEnvironment('API_URL', defaultValue: 'https://jallink-api.onrender.com');
 
 /// Lets the data layer show a message from anywhere (errors, "server waking up").
 final messengerKey = GlobalKey<ScaffoldMessengerState>();

@@ -6,8 +6,6 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../../data/app_state.dart';
 import '../../data/remote.dart';
-import '../../data/api.dart';
-import '../../data/connection.dart';
 
 // =====================================================================
 // 30 Account
@@ -102,7 +100,7 @@ class AccountScreen extends ConsumerWidget {
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text(s.name, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16, color: c.text)),
-                    Text(s.phone.isEmpty ? '98765 43210' : s.phone.replaceFirst('+91', ''), style: TextStyle(color: c.text, fontSize: 14)),
+                    Text(s.phone.replaceFirst('+91', ''), style: TextStyle(color: c.text, fontSize: 14)),
                   ]),
                 ),
                 Icon(Icons.chevron_right_rounded, color: c.text),
@@ -127,8 +125,6 @@ class AccountScreen extends ConsumerWidget {
               cancel: 'Stay logged in',
               danger: true);
           if (ok) {
-            // Demo: keep this customer's copy with any open partner request (the server's job later).
-            ref.read(connectionProvider.notifier).updateSnapshot(ref.read(appProvider));
             ref.read(appProvider.notifier).logout();
             if (context.mounted) context.go('/login');
           }
@@ -155,7 +151,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   int _gender = 0;
   String _category = 'Grocery & Daily Needs';
   late final _name = TextEditingController(text: ref.read(appProvider).name);
-  late final _bizName = TextEditingController(text: ref.read(appProvider).businessName ?? 'Patel Kirana Store');
+  late final _bizName = TextEditingController(text: ref.read(appProvider).businessName ?? '');
 
   @override
   void dispose() {
@@ -244,7 +240,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         TextFormField(controller: _name, decoration: fieldDecoration(context)),
         const FieldLabel('Mobile Number'),
         TextFormField(
-          initialValue: s.phone.isEmpty ? '98765 43210' : s.phone.replaceFirst('+91', ''),
+          initialValue: s.phone.replaceFirst('+91', ''),
           readOnly: true,
           decoration: fieldDecoration(context,
               suffix: const Padding(
@@ -334,12 +330,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         ),
         const FieldLabel('Business Address'),
         TextFormField(
-          initialValue: isOnline ? [ref.read(appProvider).address?.line1, ref.read(appProvider).address?.area].whereType<String>().join(',\n') : 'Shop No. 12, Shree Complex,\nWaghawadi Road, Bhavnagar, Gujarat',
+          initialValue: [ref.read(appProvider).address?.line1, ref.read(appProvider).address?.area].whereType<String>().join(',\n'),
           maxLines: 2,
           decoration: fieldDecoration(context, prefix: const Icon(Icons.location_on_outlined)),
         ),
         const FieldLabel('Business Contact Number'),
-        TextFormField(initialValue: '98765 43210', keyboardType: TextInputType.phone, decoration: fieldDecoration(context, prefix: const Icon(Icons.call_outlined))),
+        TextFormField(initialValue: ref.read(appProvider).phone.replaceFirst('+91', ''), keyboardType: TextInputType.phone, decoration: fieldDecoration(context, prefix: const Icon(Icons.call_outlined))),
         const FieldLabel('Business Description (Optional)'),
         TextFormField(initialValue: 'All daily grocery items, home needs and household products available.', maxLines: 2, decoration: fieldDecoration(context)),
         const FieldLabel('Business Hours (Optional)'),
@@ -418,7 +414,7 @@ class BusinessListingScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final listed = ref.watch(appProvider.select((s) => s.businessListed));
-    final bizName = ref.watch(appProvider.select((s) => s.businessName)) ?? 'Patel Kirana Store';
+    final bizName = ref.watch(appProvider.select((s) => s.businessName)) ?? 'Your business';
     return AppPage(
       title: 'My Profile',
       children: [
@@ -452,13 +448,13 @@ class BusinessListingScreen extends ConsumerWidget {
                 Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Icon(Icons.location_on_rounded, size: 18, color: c.primary),
                   const SizedBox(width: 6),
-                  Expanded(child: Text(isOnline ? [ref.watch(appProvider).address?.line1, ref.watch(appProvider).address?.area].whereType<String>().join(', ') : 'Shop No. 12, Shree Complex, Waghawadi Road, Bhavnagar, Gujarat', style: TextStyle(color: c.text, fontSize: 13))),
+                  Expanded(child: Text([ref.watch(appProvider).address?.line1, ref.watch(appProvider).address?.area].whereType<String>().join(', '), style: TextStyle(color: c.text, fontSize: 13))),
                 ]),
                 const Gap(4),
                 Row(children: [
                   Icon(Icons.call_rounded, size: 18, color: c.primary),
                   const SizedBox(width: 6),
-                  Text('98765 43210', style: TextStyle(color: c.text, fontSize: 13)),
+                  Text(ref.watch(appProvider).phone.replaceFirst('+91', ''), style: TextStyle(color: c.text, fontSize: 13)),
                 ]),
                 const Gap(8),
                 Text('All daily grocery items, home needs and household products available.', style: TextStyle(color: c.text, fontSize: 13)),
@@ -547,18 +543,6 @@ class AddressesScreen extends ConsumerWidget {
               if (a.note != null) ...[const Gap(4), Muted('Note for partner: ${a.note}')],
             ]),
           ),
-        if (!isOnline) ...[
-        const Gap(10),
-        AppCard(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('Shop', style: TextStyle(fontWeight: FontWeight.w700, color: c.text)),
-            const Gap(6),
-            const Muted('Shop 12, Shree Complex, Waghawadi Road, Bhavnagar 364002'),
-            const Gap(4),
-            Text('Ground floor · Standard rates', style: TextStyle(fontSize: 13, color: c.text)),
-          ]),
-        ),
-        ],
         const Hint("A plan delivers to one address. You can't delete the address an active plan uses."),
       ],
     );
@@ -585,7 +569,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
       children: [
         Segmented<bool>(options: const [(false, 'Inbox'), (true, 'Settings')], value: _settings, onChanged: (v) => setState(() => _settings = v)),
         const Gap(14),
-        if (!_settings && isOnline)
+        if (!_settings)
           Builder(builder: (context) {
             final list = ref.watch(notificationsProvider);
             if (!list.hasValue) return const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator()));
@@ -594,13 +578,6 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
               for (final (t, body, at) in list.requireValue) RowTile(icon: Icons.notifications_none_rounded, tone: Tone.sky, title: t, subtitle: '$body · $at'),
             ]);
           })
-        else if (!_settings)
-          ListGroup(children: [
-            RowTile(icon: Icons.check_rounded, tone: Tone.ok, title: 'Delivered: 1 bottle', subtitle: 'Today 9:12 AM · report a problem until 12:12 PM', onTap: () => context.push('/c/issue')),
-            RowTile(icon: Icons.local_shipping_outlined, tone: Tone.sky, title: 'Ramesh is on the way', subtitle: 'Today 9:02 AM', onTap: () => context.push('/c/delivery')),
-            RowTile(icon: Icons.link_rounded, tone: Tone.gold, title: 'Kiran Mehta invited you', subtitle: 'Yesterday', onTap: () => context.push('/c/invite/received')),
-            RowTile(icon: Icons.card_giftcard_rounded, tone: Tone.gold, title: 'You earned ₹43 credit', subtitle: "Sneha Patel's first delivery", onTap: () => context.push('/c/credit')),
-          ])
         else
           ListGroup(children: [
             for (final (k, t, sub) in const [

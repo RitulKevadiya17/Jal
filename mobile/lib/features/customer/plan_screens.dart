@@ -5,10 +5,11 @@ import 'package:go_router/go_router.dart';
 import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
+import '../../data/api.dart';
 import '../../data/app_state.dart';
 import '../../data/models.dart';
+import '../../data/remote.dart';
 import '../../data/rules.dart';
-import '../../data/sample_data.dart';
 
 // =====================================================================
 // 26 My Plan
@@ -391,7 +392,12 @@ class _ChangePlanScreenState extends ConsumerState<ChangePlanScreen> {
   Widget build(BuildContext context) {
     final s = ref.watch(appProvider);
     final sub = s.subscription;
-    final plans = (s.planCatalog ?? Sample.plans)[_tier]!;
+    final catalog = s.planCatalog ?? (s.partnerId == null ? null : ref.watch(partnerDetailProvider(s.partnerId!)).valueOrNull?.$2);
+    final plans = catalog?[_tier] ?? const <PlanOption>[];
+    if (plans.isEmpty) {
+      return const AppPage(title: 'Change plan', children: [Gap(60), Center(child: CircularProgressIndicator())]);
+    }
+    if (_plan >= plans.length) _plan = plans.length - 1;
     final unusedValue = sub == null ? 0 : sub.jarsLeft * sub.plan.perJar;
     return AppPage(
       title: 'Change plan',
@@ -509,23 +515,42 @@ class HistoryScreen extends StatefulWidget {
 
 class _HistoryScreenState extends State<HistoryScreen> {
   int _tab = 0;
+  Map<String, dynamic>? _data;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    Api.instance.get('/me/history').then((j) {
+      if (mounted) setState(() => (_data = j as Map<String, dynamic>, _loading = false));
+    }).catchError((Object e) {
+      if (mounted) setState(() => _loading = false);
+      showAppMessage(e is ApiException ? e.message : 'Could not load history');
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    String d(String iso) => dayShort(DateTime.parse(iso));
+    final deliveries = ((_data?['deliveries'] as List?) ?? const []).cast<Map<String, dynamic>>();
+    final orders = ((_data?['orders'] as List?) ?? const []).cast<Map<String, dynamic>>();
     final rows = switch (_tab) {
-      0 => const [
-          ('Sun, 29 Nov', '9:12 AM · 1 bottle', 'Delivered', Tone.ok),
-          ('Fri, 27 Nov', '9:40 AM · 1 bottle', 'Delivered', Tone.ok),
-          ('Wed, 25 Nov', 'Skipped by you', 'Skipped', Tone.muted),
-          ('Mon, 23 Nov', '10:05 AM · issue reported', 'Resolved', Tone.gold),
+      0 => [
+          for (final x in deliveries)
+            (
+              d('${x['date']}'),
+              '${x['jars']} bottle${x['jars'] == 1 ? '' : 's'}',
+              switch ('${x['status']}') { 'delivered' || 'completed' => 'Delivered', 'skipped' => 'Skipped', 'scheduled' => 'Scheduled', final o => o },
+              switch ('${x['status']}') { 'delivered' || 'completed' => Tone.ok, 'skipped' => Tone.muted, _ => Tone.sky },
+            ),
         ],
-      1 => const [
-          ('Standard · 27 bottles', '10 Nov – 24 Dec 2026 · active', 'Active', Tone.ok),
-          ('Standard · 27 bottles', '26 Sep – 9 Nov 2026 · 27 of 27', 'Completed', Tone.muted),
+      1 => [
+          for (final o in orders.where((o) => o['type'] == 'plan'))
+            ('${o['jar_count']} bottles', '${d('${o['created_at']}'.substring(0, 10))} · order ${o['order_no']}', '${o['status']}', o['status'] == 'paid' ? Tone.ok : Tone.gold),
         ],
-      _ => const [
-          ('₹749 · Plan', '10 Nov 2026 · Google Pay', 'Paid', Tone.ok),
-          ('₹35 · Refund', '23 Nov 2026 · leaking bottle', 'Refunded', Tone.primary),
-          ('₹350 · Bulk order', '2 Nov 2026 · PhonePe', 'Paid', Tone.ok),
+      _ => [
+          for (final o in orders)
+            ('${rs(o['total'] as int)} · ${o['type']}', '${d('${o['created_at']}'.substring(0, 10))} · ${o['order_no']}', '${o['status']}', o['status'] == 'paid' ? Tone.ok : Tone.gold),
         ],
     };
     return AppPage(
@@ -533,6 +558,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
       children: [
         Segmented<int>(options: const [(0, 'Deliveries'), (1, 'Plans'), (2, 'Payments')], value: _tab, onChanged: (v) => setState(() => _tab = v)),
         const Gap(14),
+        if (_loading) const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator())),
+        if (!_loading && rows.isEmpty) const Padding(padding: EdgeInsets.all(30), child: Muted('Nothing here yet.', align: TextAlign.center)),
         ListGroup(children: [
           for (final (t, sub, status, tone) in rows)
             RowTile(
@@ -541,7 +568,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
               title: t,
               subtitle: sub,
               trailing: Pill(status, tone: tone),
-              onTap: _tab == 2 ? () => toast(context, 'GST invoice downloaded') : null,
+              onTap: null,
             ),
         ]),
       ],

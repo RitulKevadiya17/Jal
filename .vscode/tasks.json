@@ -2,6 +2,22 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "0. JalLink: check local tools",
+      "type": "shell",
+      "command": "& { Write-Host 'node:'; node -v; Write-Host 'npm:'; npm -v; Write-Host 'psql:'; psql --version; Write-Host 'docker:'; docker --version; Write-Host 'postgres service:'; Get-Service *postgres* | Format-Table -AutoSize; Get-ChildItem 'C:\\Program Files\\PostgreSQL' -ErrorAction SilentlyContinue | Select-Object Name; Get-ChildItem 'C:\\Program Files\\nodejs' -ErrorAction SilentlyContinue | Select-Object -First 1 Name } *>&1 | Tee-Object -FilePath local-tools.txt",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "shell": {
+          "executable": "powershell.exe",
+          "args": [
+            "-NoProfile",
+            "-Command"
+          ]
+        }
+      },
+      "problemMatcher": []
+    },
+    {
       "label": "1. JalLink: setup (first time only)",
       "type": "shell",
       "command": "powershell -ExecutionPolicy Bypass -File \"${workspaceFolder}\\setup.ps1\"",
@@ -40,9 +56,16 @@
     {
       "label": "5. JalLink: check code (analyze)",
       "type": "shell",
-      "command": "flutter analyze",
+      "command": "flutter pub get; flutter analyze 2>&1 | Tee-Object -FilePath ..\\analyze.txt",
       "options": {
-        "cwd": "${workspaceFolder}\\mobile"
+        "cwd": "${workspaceFolder}\\mobile",
+        "shell": {
+          "executable": "powershell.exe",
+          "args": [
+            "-NoProfile",
+            "-Command"
+          ]
+        }
       },
       "problemMatcher": []
     },
@@ -123,7 +146,7 @@
       "label": "13. JalLink: build ONLINE APK to share",
       "detail": "Creates mobile/build/app/outputs/flutter-apk/app-release.apk pointing at the server",
       "type": "shell",
-      "command": "$u = (Get-Content -Raw api_url.txt).Trim(); flutter build apk --release --dart-define=API_URL=$u",
+      "command": "$u = (Get-Content -Raw api_url.txt).Trim(); flutter build apk --release --dart-define=API_URL=$u *>&1 | Tee-Object -FilePath ..\\..\\apk-log.txt",
       "options": {
         "cwd": "${workspaceFolder}/mobile",
         "shell": {
@@ -140,9 +163,61 @@
       "label": "14. JalLink: publish to GitHub",
       "detail": "Commits and pushes this folder to github.com/RitulKevadiya17/Jal",
       "type": "shell",
-      "command": "powershell -ExecutionPolicy Bypass -File \"${workspaceFolder}\\publish.ps1\"",
+      "command": "powershell -ExecutionPolicy Bypass -File publish.ps1 *>&1 | Tee-Object -FilePath ..\\publish-log.txt",
       "options": {
         "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "15. LOCAL: start database (Docker)",
+      "detail": "Postgres 16 in Docker on port 5433 (user/password jallink). Needs Docker Desktop running.",
+      "type": "shell",
+      "command": "& { docker start jallink-pg 2>$null; if ($LASTEXITCODE -ne 0) { docker run -d --name jallink-pg -e POSTGRES_USER=jallink -e POSTGRES_PASSWORD=jallink -e POSTGRES_DB=jallink -p 5433:5432 postgres:16 }; Start-Sleep 4; docker ps --filter name=jallink-pg } *>&1 | Tee-Object -FilePath local-db.txt",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "shell": {
+          "executable": "powershell.exe",
+          "args": [
+            "-NoProfile",
+            "-Command"
+          ]
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "16. LOCAL: start server",
+      "detail": "API on http://localhost:8080 using the local database. Keep this running while testing.",
+      "type": "shell",
+      "isBackground": true,
+      "command": "& { $env:DATABASE_URL='postgresql://jallink:jallink@localhost:5433/jallink'; $env:PORT='8080'; $env:DEMO_OTP='1234'; $env:JWT_SECRET='local-test-secret'; node src/migrate.js; node src/server.js } *>&1 | Tee-Object -FilePath ..\\..\\local-server.txt",
+      "options": {
+        "cwd": "${workspaceFolder}/backend/api",
+        "shell": {
+          "executable": "powershell.exe",
+          "args": [
+            "-NoProfile",
+            "-Command"
+          ]
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "17. LOCAL: run app on phone (local server)",
+      "detail": "Phone talks to the server on this laptop through the USB cable.",
+      "type": "shell",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File run-local.ps1 *>&1 | Tee-Object -FilePath ..\\local-app.txt",
+      "options": {
+        "cwd": "${workspaceFolder}/mobile",
+        "shell": {
+          "executable": "powershell.exe",
+          "args": [
+            "-NoProfile",
+            "-Command"
+          ]
+        }
       },
       "problemMatcher": []
     }

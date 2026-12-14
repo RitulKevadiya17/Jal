@@ -147,22 +147,21 @@ route('POST', '/auth/verify', null, async ({ body }) => {
 });
 
 // ================================================================= CUSTOMER
-async function partnerDto(p, lat, lng) {
+async function partnerDto(p, pincode) {
   const slots = await db.many('SELECT starts::text, ends::text FROM delivery_slots WHERE partner_id = $1 AND is_active ORDER BY starts', [p.id]);
-  const areas = await db.many(`SELECT name, city, center_lat, center_lng FROM partner_service_areas WHERE partner_id = $1 AND status = 'approved' ORDER BY created_at`, [p.id]);
-  const dist = (x) => (lat != null ? distanceKm(lat, lng, x.center_lat, x.center_lng) : 0);
-  const near = areas.slice().sort((x, y) => dist(x) - dist(y));
-  const area = near[0] && { name: near.map((x) => x.name).join(', '), center_lat: near[0].center_lat, center_lng: near[0].center_lng };
+  const areas = await db.many(`SELECT name, city, pincodes FROM partner_service_areas WHERE partner_id = $1 AND status = 'approved' ORDER BY created_at`, [p.id]);
   const owner = await db.one('SELECT phone FROM users WHERE id = $1', [p.owner_user_id]);
-  const since = new Date(p.created_at).getUTCFullYear();
+  const mine = areas.filter((a) => pincode && (a.pincodes || []).includes(pincode));
+  const label = (a) => [a.name, a.city && a.city !== a.name ? a.city : null].filter(Boolean).join(', ');
   return {
     id: p.id, name: p.business_name, initials: initials(p.business_name), rating: Number(p.rating_avg), ratingCount: p.rating_count,
-    km: area && lat != null ? distanceKm(lat, lng, area.center_lat, area.center_lng) : 0, area: area ? area.name : '',
-    slots: slots.map((s) => slotLabel(s.starts, s.ends)).join(', '), since: String(since),
-    tag: Date.now() - new Date(p.created_at).getTime() < 90 * 864e5 ? 'New on JalLink' : (p.rating_count > 300 ? 'Most chosen nearby' : null),
+    km: null, area: (mine.length ? mine : areas).map(label).join(' · '),
+    areas: areas.map((a) => ({ name: a.name, city: a.city || '', pincodes: a.pincodes || [] })),
+    slots: slots.map((s) => slotLabel(s.starts, s.ends)).join(', '), since: String(new Date(p.created_at).getUTCFullYear()),
+    tag: Date.now() - new Date(p.created_at).getTime() < 90 * 864e5 ? 'New on JalLink' : null,
     phone: owner ? owner.phone.replace('+91', '').replace(/(\d{5})(\d{5})/, '$1 $2') : '',
     acceptingNew: p.accepting_new && p.has_capacity !== false, waterSource: p.water_source, bisLicence: p.bis_licence_no,
-    labTest: p.last_lab_test,
+    labTest: p.last_lab_test, ratingText: p.rating_count > 0 ? null : 'No ratings yet',
   };
 }
 
@@ -226,7 +225,7 @@ async function customerState(uid) {
   return {
     user: { id: user.id, name: user.full_name || '', phone: user.phone, email: user.email },
     address, tier,
-    partner: p ? await partnerDto(p, a && a.lat, a && a.lng) : null,
+    partner: p ? await partnerDto(p, a && a.pincode) : null,
     subscription: s && {
       id: s.id, partnerId: s.partner_id, tier: s.tier, status: s.status, paused: s.status === 'paused' || pauses.length > 0,
       plan: { id: s.plan_id, jars: s.jars_total, validityDays: s.validity_days, price: Number(s.price_paid) },
@@ -261,44 +260,59 @@ route('PUT', '/me/profile', 'customer', async ({ who, body }) => {
 });
 
 route('POST', '/me/address', 'customer', async ({ who, body }) => {
-  if (!body.line1) throw bad('line1_required', 'Enter house / flat / building');
+  const line1 = String(body.line1 || '').trim();
+  const area = String(body.line2 || body.area || '').split(',')[0].trim();
+  const city = String(body.city || '').trim();
+  const pincode = String(body.pincode || '').replace(/\s/g, '');
+  if (!line1) throw bad('line1_required', 'Enter house / flat / building');
+  if (!area) throw bad('area_required', 'Enter your area or locality');
+  if (!city) throw bad('city_required', 'Enter your city');
+  if (!/^[1-9]\d{5}$/.test(pincode)) throw bad('pincode', 'Enter a valid 6-digit pincode');
   const lat = Number(body.lat), lng = Number(body.lng);
-  if (!isFinite(lat) || !isFinite(lng)) throw bad('location_required', 'Place the pin on your building');
-  const pin = /\b([1-9]\d{5})\b/.exec(body.pincode || body.area || '');
-  const area = String(body.line2 || (body.area || '').split(',')[0] || '').trim() || null;
-  const city = String(body.city || (body.area || '').split(',')[1] || area || '').replace(/\b\d{6}\b/, '').trim() || 'Unknown';
   await db.tx(async (t) => {
-    if (body.name) await t.query('UPDATE users SET full_name = $2 WHERE id = $1', [who.uid, body.name]);
+    if (body.name) await t.query('UPDATE users SET full_name = $2 WHERE id = $1', [who.uid, String(body.name).trim()]);
     await t.query(`UPDATE addresses SET is_default = false WHERE user_id = $1 AND is_default AND label <> 'Business'`, [who.uid]);
     await t.query(`INSERT INTO addresses(user_id, label, line1, line2, landmark, city, pincode, lat, lng, floor, is_default)
                    VALUES ($1, 'Home', $2, $3, $4, $5, $6, $7, $8, $9, true)`,
-    [who.uid, body.line1, area, body.landmark || null, city, pin ? pin[1] : null, lat, lng, Number(body.floor) || 0]);
+    [who.uid, line1, area, String(body.landmark || '').trim() || null, city, pincode,
+      isFinite(lat) && body.lat != null ? lat : null, isFinite(lng) && body.lng != null ? lng : null, Number(body.floor) || 0]);
   });
   return customerState(who.uid);
 });
 
+// Partners who deliver to a pincode (from an area they added), best first.
+async function partnersForPincode(pincode) {
+  return db.many(`SELECT DISTINCT ON (p.id) p.*,
+      (p.accepting_new AND (a.max_customers IS NULL OR
+        (SELECT count(*) FROM partner_connections c WHERE c.area_id = a.id AND c.status IN ('requested','accepted')) < a.max_customers)) AS has_capacity,
+      a.id AS matched_area_id
+    FROM partner_service_areas a JOIN partners p ON p.id = a.partner_id
+    WHERE a.status = 'approved' AND p.status = 'active' AND $1 = ANY(a.pincodes)
+    ORDER BY p.id, a.created_at`, [pincode]);
+}
 route('GET', '/partners', 'customer', async ({ query, who }) => {
-  let lat = query.lat ? Number(query.lat) : NaN, lng = query.lng ? Number(query.lng) : NaN;
-  if (!isFinite(lat) || !isFinite(lng)) {
-    const a = await db.one('SELECT lat, lng FROM addresses WHERE user_id = $1 AND is_default AND deleted_at IS NULL', [who.uid]);
+  let pincode = String(query.pincode || '').trim();
+  if (!pincode) {
+    const a = await db.one('SELECT pincode FROM addresses WHERE user_id = $1 AND is_default AND deleted_at IS NULL', [who.uid]);
     if (!a) throw bad('address_required', 'Set your address first');
-    lat = a.lat; lng = a.lng;
+    pincode = a.pincode || '';
   }
-  const rows = await db.many(`SELECT p.*, f.has_capacity FROM partners_for_point($1, $2) f JOIN partners p ON p.id = f.partner_id`, [lat, lng]);
-  const list = await Promise.all(rows.map((p) => partnerDto(p, lat, lng)));
-  list.sort((a, b) => (a.acceptingNew === b.acceptingNew ? a.km - b.km : a.acceptingNew ? -1 : 1));
-  return { served: list.length > 0, partners: list };
+  const rows = pincode ? await partnersForPincode(pincode) : [];
+  const list = await Promise.all(rows.map((p) => partnerDto(p, pincode)));
+  list.sort((a, b) => (a.acceptingNew === b.acceptingNew ? b.rating - a.rating : a.acceptingNew ? -1 : 1));
+  return { served: list.length > 0, pincode, partners: list };
 });
 
 route('GET', '/partners/:id', 'customer', async ({ params, who }) => {
   const p = await db.one('SELECT * FROM partners WHERE id = $1', [params.id]);
   if (!p) throw notFound('Partner not found');
-  const a = await db.one('SELECT lat, lng FROM addresses WHERE user_id = $1 AND is_default AND deleted_at IS NULL', [who.uid]);
-  return { partner: await partnerDto(p, a && a.lat, a && a.lng), plans: await plansFor(p.id) };
+  const a = await db.one('SELECT pincode FROM addresses WHERE user_id = $1 AND is_default AND deleted_at IS NULL', [who.uid]);
+  return { partner: await partnerDto(p, a && a.pincode), plans: await plansFor(p.id) };
 });
 
 route('POST', '/waitlist', 'customer', async ({ who }) => {
   const a = await db.one('SELECT id, lat, lng, pincode FROM addresses WHERE user_id = $1 AND is_default AND deleted_at IS NULL', [who.uid]);
+  if (a && !a.pincode) throw bad('pincode', 'Add your pincode to join the waitlist');
   if (!a) throw bad('address_required');
   await db.query(`INSERT INTO area_waitlist(user_id, address_id, lat, lng, pincode) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, [who.uid, a.id, a.lat, a.lng, a.pincode]);
   return { ok: true };
@@ -370,8 +384,10 @@ route('POST', '/orders', 'customer', async ({ who, body }) => {
       const slot = await t.one('SELECT id FROM delivery_slots WHERE partner_id = $1 AND is_active ORDER BY starts LIMIT 1 OFFSET 1', [body.partnerId])
         || await t.one('SELECT id FROM delivery_slots WHERE partner_id = $1 AND is_active ORDER BY starts LIMIT 1', [body.partnerId]);
       if (slot) await t.query(`INSERT INTO schedules(subscription_id, frequency, jars_per_delivery, slot_id, effective_from) VALUES ($1, 'daily', 1, $2, $3::date + 1)`, [sub.id, slot.id, startsOn]);
-      await t.query(`INSERT INTO partner_connections(user_id, address_id, partner_id, order_id, respond_by, distance_m)
-                     VALUES ($1, $2, $3, $4, now() + ($5 || ' minutes')::interval, 0)`, [who.uid, a.id, body.partnerId, order.id, String(win)]);
+      const served = await t.one(`SELECT id FROM partner_service_areas WHERE partner_id = $1 AND status = 'approved' AND $2 = ANY(pincodes) LIMIT 1`, [body.partnerId, a.pincode]);
+      if (!served) throw bad('not_served', 'This partner does not deliver to your pincode');
+      await t.query(`INSERT INTO partner_connections(user_id, address_id, partner_id, area_id, order_id, respond_by)
+                     VALUES ($1, $2, $3, $4, $5, now() + ($6 || ' minutes')::interval)`, [who.uid, a.id, body.partnerId, served.id, order.id, String(win)]);
       const owner = await t.one('SELECT owner_user_id FROM partners WHERE id = $1', [body.partnerId]);
       await t.query(`INSERT INTO notifications(user_id, category, title, body) VALUES ($1, 'partner', 'New customer request', $2)`,
         [owner.owner_user_id, `A new customer wants ${q.jars} bottles. Answer within ${win / 60} hours.`]);
@@ -527,12 +543,12 @@ route('GET', '/business/categories', 'customer', async () =>
 route('GET', '/business', 'customer', async ({ query, who }) => {
   const me = await db.one('SELECT lat, lng FROM addresses WHERE user_id = $1 AND is_default AND deleted_at IS NULL', [who.uid]);
   const rows = await db.many(`SELECT b.id, b.name, c.name AS category, a.lat, a.lng,
-      COALESCE((SELECT round(avg(stars)::numeric, 1) FROM business_ratings r WHERE r.business_id = b.id), 4.5) AS rating,
+      COALESCE((SELECT round(avg(stars)::numeric, 1) FROM business_ratings r WHERE r.business_id = b.id), 0) AS rating,
       (SELECT count(*)::int FROM business_ratings r WHERE r.business_id = b.id) AS rating_count
     FROM business_profiles b JOIN business_categories c ON c.id = b.category_id LEFT JOIN addresses a ON a.id = b.address_id
     WHERE b.is_listed AND b.status = 'live' AND ($1::int IS NULL OR b.category_id = $1) AND ($2::text IS NULL OR b.name ILIKE '%' || $2 || '%')
     ORDER BY b.name`, [query.category ? Number(query.category) : null, query.q || null]);
-  return rows.map((b) => ({ id: b.id, name: b.name, category: b.category, rating: Number(b.rating), ratingCount: b.rating_count || 12,
+  return rows.map((b) => ({ id: b.id, name: b.name, category: b.category, rating: Number(b.rating), ratingCount: b.rating_count || 0,
     km: me && b.lat ? distanceKm(me.lat, me.lng, b.lat, b.lng) : 0 }));
 });
 
@@ -543,7 +559,8 @@ route('GET', '/business/:id', 'customer', async ({ params, who }) => {
   if (!b) throw notFound('Business not found');
   await db.query('UPDATE business_profiles SET views_count = views_count + 1 WHERE id = $1', [b.id]);
   return { id: b.id, name: b.name, category: b.category, description: b.description, phone: b.contact_phone, whatsapp: b.whatsapp_phone,
-    address: [b.line1, b.line2, b.city, b.pincode].filter(Boolean).join(', '), hours: b.hours || [], listed: b.is_listed, lat: b.lat, lng: b.lng };
+    address: [b.line1, b.line2, b.city, b.pincode].filter(Boolean).join(', '), hours: b.hours || [], listed: b.is_listed, lat: b.lat, lng: b.lng,
+    ...(await db.one(`SELECT COALESCE(round(avg(stars)::numeric, 1), 0)::float8 AS rating, count(*)::int AS "ratingCount" FROM business_ratings WHERE business_id = $1`, [b.id])) };
 });
 
 route('PUT', '/me/business', 'customer', async ({ who, body }) => {
@@ -567,83 +584,39 @@ route('GET', '/notifications', null, async ({ who }) => {
   return rows;
 });
 
-// ================================================================= MAP / ADDRESS LOOKUP
-// OpenStreetMap Nominatim (free, no key). Results are cached; keep under ~1 request/second.
-let lastGeo = 0;
-async function nominatim(path, key) {
-  const hit = await db.one('SELECT result FROM geo_cache WHERE key = $1', [key]);
-  if (hit) return hit.result;
-  const wait = lastGeo + 1100 - Date.now();
-  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-  lastGeo = Date.now();
-  const r = await fetch('https://nominatim.openstreetmap.org' + path, {
-    headers: { 'User-Agent': 'JalLink-demo/0.1 (water delivery test app)', 'Accept-Language': 'en' },
-    signal: AbortSignal.timeout(10000),
-  }).catch(() => null);
-  if (!r || !r.ok) throw new HttpError(503, 'geo_unavailable', 'Address lookup is busy. Try again in a moment.');
-  const j = await r.json();
-  await db.query('INSERT INTO geo_cache(key, result) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING', [key, JSON.stringify(j)]);
-  return j;
-}
-function placeDto(x) {
-  const a = x.address || {};
-  const area = a.neighbourhood || a.suburb || a.quarter || a.residential || a.city_district || a.village || a.hamlet || a.town || '';
-  const city = a.city || a.town || a.village || a.county || a.state_district || '';
-  const street = [a.house_number, a.road].filter(Boolean).join(' ');
-  const pincode = /^[1-9]\d{5}$/.test(a.postcode || '') ? a.postcode : null;
-  const short = [area, city].filter((v, i, arr) => v && arr.indexOf(v) === i).join(', ');
-  return { lat: Number(x.lat), lng: Number(x.lon), street, area, city, state: a.state || '', pincode,
-    label: short || (x.display_name || '').split(',').slice(0, 2).join(','), full: x.display_name || '' };
-}
-route('GET', '/geo/reverse', 'any', async ({ query }) => {
-  const lat = Number(query.lat), lng = Number(query.lng);
-  if (!isFinite(lat) || !isFinite(lng)) throw bad('location');
-  const key = `r:${lat.toFixed(4)},${lng.toFixed(4)}`;
-  const j = await nominatim(`/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=${lat}&lon=${lng}`, key);
-  if (j.error) return { lat, lng, label: 'Pinned location', full: '', area: '', city: '', street: '', state: '', pincode: null };
-  return { ...placeDto(j), lat, lng };
-});
-route('GET', '/geo/search', 'any', async ({ query }) => {
-  const q = String(query.q || '').trim();
-  if (q.length < 3) return [];
-  const near = isFinite(Number(query.lat)) && query.lat ? `&viewbox=${Number(query.lng) - 0.3},${Number(query.lat) + 0.3},${Number(query.lng) + 0.3},${Number(query.lat) - 0.3}` : '';
-  const j = await nominatim(`/search?format=jsonv2&addressdetails=1&limit=6&countrycodes=in&q=${encodeURIComponent(q)}${near}`, `s:${q.toLowerCase()}${near}`);
-  return (Array.isArray(j) ? j : []).map(placeDto);
-});
-
+// ================================================================= SERVED AREAS
 // Areas where at least one active partner delivers (for "choose your area").
 route('GET', '/areas', 'any', async () => {
-  const rows = await db.many(`SELECT a.name, a.city, avg(a.center_lat) AS lat, avg(a.center_lng) AS lng, max(a.radius_m) AS radius_m,
-      count(DISTINCT a.partner_id)::int AS partners
-    FROM partner_service_areas a JOIN partners p ON p.id = a.partner_id
-    WHERE a.status = 'approved' AND p.status = 'active' AND a.kind = 'circle'
-    GROUP BY a.name, a.city ORDER BY a.city NULLS LAST, a.name`);
-  return rows.map((r) => ({ name: r.name, city: r.city || '', lat: Number(r.lat), lng: Number(r.lng), radiusKm: r.radius_m / 1000, partners: r.partners }));
+  const rows = await db.many(`SELECT a.name, COALESCE(a.city, '') AS city, pin, count(DISTINCT a.partner_id)::int AS partners
+    FROM partner_service_areas a JOIN partners p ON p.id = a.partner_id, unnest(a.pincodes) AS pin
+    WHERE a.status = 'approved' AND p.status = 'active'
+    GROUP BY a.name, COALESCE(a.city, ''), pin ORDER BY 2, 1, 3`);
+  return rows.map((r) => ({ name: r.name, city: r.city, pincode: r.pin, partners: r.partners }));
 });
 
 // ================================================================= PARTNER SIGN-UP
 const rupees = (v) => Math.round(Number(v) * 100);
 
 function checkArea(a) {
-  const lat = Number(a && a.lat), lng = Number(a && a.lng), radiusKm = Number(a && a.radiusKm) || 3;
-  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw bad('location', 'Place each delivery area on the map');
-  if (radiusKm < 0.5 || radiusKm > 20) throw bad('radius', 'Delivery radius must be 0.5–20 km');
-  const name = String(a.name || '').trim();
+  const name = String((a && a.name) || '').trim(), city = String((a && a.city) || '').trim();
+  const pins = [...new Set(String((a && (a.pincodes || a.pincode)) || '').split(/[^0-9]+/).filter(Boolean))];
   if (name.length < 2) throw bad('area_name', 'Give each delivery area a name');
-  return { name, city: String(a.city || '').trim() || null, lat, lng, radiusKm };
+  if (city.length < 2) throw bad('area_city', `Enter the city for ${name}`);
+  if (!pins.length || pins.some((x) => !/^[1-9]\d{5}$/.test(x))) throw bad('area_pincode', `Enter a valid 6-digit pincode for ${name}`);
+  return { name, city, pincodes: pins };
 }
 async function insertArea(t, partnerId, a, routeId) {
-  return t.one(`INSERT INTO partner_service_areas(partner_id, name, city, kind, center_lat, center_lng, radius_m, route_id, status, approved_at)
-                VALUES ($1, $2, $3, 'circle', $4, $5, $6, $7, 'approved', now()) RETURNING id`,
-    [partnerId, a.name, a.city, a.lat, a.lng, Math.round(a.radiusKm * 1000), routeId]);
+  return t.one(`INSERT INTO partner_service_areas(partner_id, name, city, kind, pincodes, route_id, status, approved_at)
+                VALUES ($1, $2, $3, 'pincode', $4::text[], $5, 'approved', now()) RETURNING id`,
+    [partnerId, a.name, a.city, a.pincodes, routeId]);
 }
-// Anyone on the waitlist inside a newly served area hears about it.
+// Anyone on the waitlist with one of these pincodes hears about it.
 async function notifyWaitlist(t, business, a) {
   await t.query(`WITH hit AS (UPDATE area_waitlist SET notified_at = now()
-                   WHERE notified_at IS NULL AND distance_m(lat, lng, $2::float8, $3::float8) <= $4::int RETURNING user_id)
+                   WHERE notified_at IS NULL AND pincode = ANY($2::text[]) RETURNING user_id)
                  INSERT INTO notifications(user_id, category, title, body)
-                 SELECT DISTINCT user_id, 'partner', 'A delivery partner now serves your area', $1::text || ' started delivering near you. Open JalLink to connect.' FROM hit`,
-  [business, a.lat, a.lng, Math.round(a.radiusKm * 1000)]);
+                 SELECT DISTINCT user_id, 'partner', 'A delivery partner now serves your area', $1::text || ' started delivering in your area. Open JalLink to connect.' FROM hit`,
+  [business, a.pincodes]);
 }
 
 async function joinAsRider(t, inv, u) {
@@ -686,9 +659,8 @@ route('POST', '/partner/register', 'partner-setup', async ({ who, body }) => {
   if (who.pid) throw bad('already_registered', 'This number already has a delivery business.');
   const name = String(body.name || '').trim(), business = String(body.businessName || '').trim() || name;
   if (name.length < 2) throw bad('name', 'Enter your name');
-  const areas = (Array.isArray(body.areas) && body.areas.length ? body.areas
-    : [{ name: body.areaName, city: body.city, lat: body.lat, lng: body.lng, radiusKm: body.radiusKm }]).map(checkArea);
-  const { lat, lng, radiusKm } = areas[0];
+  if (!Array.isArray(body.areas) || !body.areas.length) throw bad('areas', 'Add at least one area you deliver to');
+  const areas = body.areas.map(checkArea);
   const slots = (Array.isArray(body.slots) && body.slots.length ? body.slots : ['07:00-09:00']).map((x) => String(x).split('-'));
   for (const [a, b] of slots) if (!/^\d\d:\d\d$/.test(a) || !/^\d\d:\d\d$/.test(b) || b <= a) throw bad('slots', 'Check your delivery time slots');
   const prices = body.prices || {};
@@ -823,17 +795,18 @@ async function partnerState(who) {
   const referrals = await db.many(`SELECT p.business_name AS name, pr.created_at, pr.eligible_days, pr.required_days, pr.status FROM partner_referrals pr
     JOIN partners p ON p.id = pr.referee_partner_id WHERE pr.referrer_partner_id = $1 ORDER BY pr.created_at DESC`, [who.pid]);
   const bank = await db.one('SELECT bank_name, account_last4, holder_name, ifsc, verified FROM bank_accounts WHERE partner_id = $1 AND is_primary LIMIT 1', [who.pid]);
+  const month = await db.one(`SELECT COALESCE(sum(jars), 0)::int AS n FROM deliveries WHERE partner_id = $1 AND status IN ('delivered','completed')
+    AND date_trunc('month', delivery_date) = date_trunc('month', $2::date)`, [who.pid, today]);
   const fmt = (d) => new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
   const bonusAmt = Number(await setting('partner_referral_bonus_paise', 100000));
   const invites = isOwner ? await db.many(`SELECT id, name, phone, created_at FROM partner_invites
       WHERE partner_id = $1 AND accepted_at IS NULL AND cancelled_at IS NULL ORDER BY created_at DESC`, [who.pid]) : [];
-  const areas = await db.many(`SELECT id, name, city, center_lat, center_lng, radius_m FROM partner_service_areas WHERE partner_id = $1 AND status = 'approved' ORDER BY created_at`, [who.pid]);
-  const area = areas[0];
+  const areas = await db.many(`SELECT id, name, city, pincodes FROM partner_service_areas WHERE partner_id = $1 AND status = 'approved' ORDER BY created_at`, [who.pid]);
 
   return {
     partner: { id: p.id, name: p.business_name, code: p.code, rating: Number(p.rating_avg) },
     member: { id: me.id, name: me.full_name, phone: me.phone, code: me.code, role: me.role, route: me.route_name, vehicle: me.vehicle_model, vehicleNo: me.reg_number, onDuty: me.on_duty },
-    isOwner, stops,
+    isOwner, stops, monthBottles: month.n,
     riders: riders.map((r) => ({ id: r.id, name: r.name, initials: initials(r.name), route: r.route || '—', vehicle: r.vehicle || '', assigned: r.assigned, delivered: r.delivered, isYou: r.id === who.mid, onDuty: r.on_duty })),
     wallet: {
       available: Number(wallet.available), processing: Number(wallet.processing), held: Number(wallet.held),
@@ -847,8 +820,7 @@ async function partnerState(who) {
     requests: requests.map((r) => ({ id: r.id, customer: r.full_name || 'New customer', address: `${r.line1}, ${[r.line2, r.city, r.pincode].filter(Boolean).join(', ')}`,
       floor: r.floor, tier: r.tier || 'standard', planJars: r.jars_total || 0, amountHeld: Number(r.total || 0), respondBy: r.respond_by, requestedAt: r.requested_at, landmark: r.landmark })),
     invites: invites.map((x) => ({ id: x.id, name: x.name, phone: x.phone.replace('+91', ''), invitedOn: fmt(x.created_at) })),
-    area: area && { name: area.name, lat: area.center_lat, lng: area.center_lng, radiusKm: area.radius_m / 1000 },
-    areas: areas.map((a) => ({ id: a.id, name: a.name, city: a.city || '', lat: a.center_lat, lng: a.center_lng, radiusKm: a.radius_m / 1000 })),
+    areas: areas.map((a) => ({ id: a.id, name: a.name, city: a.city || '', pincodes: a.pincodes || [] })),
     starting: starting.map((x) => ({ customer: x.full_name, address: x.line1, floor: x.floor, rider: x.rider, firstDelivery: x.first })),
     referrals: referrals.map((r) => ({ name: r.name, joined: fmt(r.created_at), days: r.eligible_days, required: r.required_days,
       status: { bonus_paid: 'Bonus Received', in_progress: 'In Progress', not_eligible: 'Not Eligible' }[r.status] || r.status, bonus: bonusAmt })),

@@ -7,7 +7,6 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../../data/app_state.dart';
 import '../../data/models.dart';
-import '../../data/sample_data.dart';
 
 // Shared dark-card look for the Benefits flow.
 const _card = Color(0xFF0C2445);
@@ -501,15 +500,11 @@ class SelectRecipientScreen extends StatefulWidget {
 }
 
 class _SelectRecipientScreenState extends State<SelectRecipientScreen> {
-  int _mode = 0;
-  int _picked = 1;
-  final _search = TextEditingController();
   final _number = TextEditingController();
   final _name = TextEditingController();
 
   @override
   void dispose() {
-    _search.dispose();
     _number.dispose();
     _name.dispose();
     super.dispose();
@@ -520,9 +515,8 @@ class _SelectRecipientScreenState extends State<SelectRecipientScreen> {
     final q = GoRouterState.of(context).uri.queryParameters;
     final ask = q['ask'] == '1';
     final level = q['level'] ?? '3';
-    final list = Sample.contacts.where((c) => c.$1.toLowerCase().contains(_search.text.toLowerCase())).toList();
     final validNumber = RegExp(r'^[6-9][0-9]{9}$').hasMatch(_number.text);
-    final canSend = _mode == 0 ? list.isNotEmpty && _picked < list.length : validNumber;
+    final canSend = validNumber;
 
     InputDecoration dec(String hint, {Widget? prefix}) => InputDecoration(
           hintText: hint,
@@ -543,50 +537,13 @@ class _SelectRecipientScreenState extends State<SelectRecipientScreen> {
         onTap: !canSend
             ? null
             : () {
-                final name = _mode == 0 ? list[_picked].$1 : (_name.text.trim().isEmpty ? '+91 ${_number.text}' : _name.text.trim());
-                final phone = _mode == 0 ? list[_picked].$2 : '+91 ${_number.text}';
+                final name = _name.text.trim().isEmpty ? '+91 ${_number.text}' : _name.text.trim();
+                final phone = '+91 ${_number.text}';
                 context.push(Uri(path: '/c/levels/send', queryParameters: {'to': name, 'phone': phone, 'level': level, if (ask) 'ask': '1'}).toString());
               },
       ),
       children: [
-        TabPills(labels: const ['From Contacts', 'Enter Number'], selected: _mode, onTap: (i) => setState(() => _mode = i)),
         const Gap(12),
-        if (_mode == 0) ...[
-          TextField(
-            controller: _search,
-            style: const TextStyle(color: Colors.white),
-            onChanged: (_) => setState(() => _picked = 0),
-            decoration: dec('Search your contacts...', prefix: const Icon(Icons.search_rounded, color: Color(0xFFC9D6E4))),
-          ),
-          const Gap(10),
-          for (var i = 0; i < list.length; i++)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Material(
-                color: i == _picked ? const Color(0xFF123A66) : _card,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: i == _picked ? JalColors.cyan : _cardLine)),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () => setState(() => _picked = i),
-                  child: Padding(
-                    padding: const EdgeInsets.all(10),
-                    child: Row(children: [
-                      CircleAvatar(radius: 22, backgroundColor: Color(list[i].$3), child: Text(_initialsOf(list[i].$1), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700))),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text(list[i].$1, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 15)),
-                          Text(list[i].$2, style: const TextStyle(color: Color(0xFFC9D6E4), fontSize: 13.5)),
-                        ]),
-                      ),
-                      RadioDot(selected: i == _picked, color: JalColors.cyan),
-                    ]),
-                  ),
-                ),
-              ),
-            ),
-          if (list.isEmpty) const Padding(padding: EdgeInsets.all(20), child: Text('No contacts match.', textAlign: TextAlign.center, style: TextStyle(color: Color(0xFFC9D6E4)))),
-        ] else ...[
           const Text('Mobile number', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
           const Gap(8),
           TextField(
@@ -600,7 +557,6 @@ class _SelectRecipientScreenState extends State<SelectRecipientScreen> {
           const Text('Name (optional)', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
           const Gap(8),
           TextField(controller: _name, style: const TextStyle(color: Colors.white), textCapitalization: TextCapitalization.words, decoration: dec('Their name')),
-        ],
       ],
     );
   }
@@ -844,7 +800,7 @@ class LevelSavedScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final me = ref.watch(appProvider.select((s) => s.name));
     final q = GoRouterState.of(context).uri.queryParameters;
-    final from = q['from'] ?? 'Hardik Vaghasiya';
+    final from = q['from'] ?? '';
     Widget person(String name, String role, Color col) => Column(children: [
           CircleAvatar(radius: 26, backgroundColor: col, child: Text(_initialsOf(name), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 18))),
           const Gap(6),
@@ -961,7 +917,7 @@ class _MyLevelsScreenState extends ConsumerState<MyLevelsScreen> {
             )
           : null,
       children: [
-        TabPills(labels: ['Levels Given (3)', 'Levels Received (10)'], selected: _tab, onTap: (i) => setState(() => _tab = i)),
+        TabPills(labels: const ['Levels Given', 'Levels Received'], selected: _tab, onTap: (i) => setState(() => _tab = i)),
         const Gap(12),
         Container(
           decoration: BoxDecoration(color: const Color(0xFFE6F6FD), borderRadius: BorderRadius.circular(16)),

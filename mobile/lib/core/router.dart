@@ -70,7 +70,7 @@ final routerProvider = Provider<GoRouter>((ref) {
       // referral levels
       r('/c/invite', (_) => const GiveLevelScreen()),
       r('/c/levels/recipient', (_) => const SelectRecipientScreen()),
-      r('/c/levels/send', (s) => SendLevelScreen(name: s.uri.queryParameters['to'] ?? 'Pooja Desai')),
+      r('/c/levels/send', (s) => SendLevelScreen(name: s.uri.queryParameters['to'] ?? '')),
       r('/c/invite/received', (_) => const LevelRequestScreen()),
       r('/c/levels/saved', (_) => const LevelSavedScreen()),
       r('/c/slots', (s) => MyLevelsScreen(received: s.uri.queryParameters['tab'] == 'received')),

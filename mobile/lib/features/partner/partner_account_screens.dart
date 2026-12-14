@@ -4,10 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
-import '../../data/api.dart';
 import '../../data/app_state.dart';
-import '../../data/location.dart';
-import '../common/map_picker.dart';
 import 'today_screens.dart';
 
 const _card = Color(0xFF0C2445);
@@ -121,8 +118,8 @@ class PartnerProfileDetailScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(appProvider);
     final owner = s.isOwner;
-    final name = isOnline ? s.memberName : (owner ? 'Ramesh Patel' : 'Suresh Patil');
-    final phone = isOnline ? '+91 ${s.phone.replaceFirst('+91', '')}' : '+91 98765 43210';
+    final name = s.memberName;
+    final phone = '+91 ${s.phone.replaceFirst('+91', '')}';
     return AppPage(
       title: 'My Profile',
       children: [
@@ -145,7 +142,7 @@ class PartnerProfileDetailScreen extends ConsumerWidget {
                       const Pill('Verified Partner', tone: Tone.ok, icon: Icons.check_circle_rounded),
                       const Gap(8),
                       Text('Partner ID', style: TextStyle(color: c.muted, fontSize: 12.5)),
-                      Text(isOnline ? s.memberCode : (owner ? 'JLDP0123' : 'JLDP0456'), style: TextStyle(color: c.text, fontSize: 16, fontWeight: FontWeight.w600)),
+                      Text(s.memberCode, style: TextStyle(color: c.text, fontSize: 16, fontWeight: FontWeight.w600)),
                     ]),
                   ),
                 ]),
@@ -162,12 +159,12 @@ class PartnerProfileDetailScreen extends ConsumerWidget {
             ListGroup(children: [
               _Field(Icons.call_rounded, 'Mobile Number', phone, onTap: () {}),
               _Field(Icons.badge_rounded, 'Role', owner ? 'Fleet owner' : 'Rider'),
-              _Field(Icons.route_rounded, 'Route', isOnline ? s.routeName : (owner ? 'Route 12' : 'Route 7')),
+              _Field(Icons.route_rounded, 'Route', s.routeName),
             ]),
             SectionTitle('Personal Information'),
             ListGroup(children: [
               _Field(Icons.person_rounded, 'Full Name', name),
-              _Field(Icons.location_on_rounded, 'Delivery areas', isOnline ? (s.areas.isEmpty ? '—' : s.areas.map((a) => a.$2).join(', ')) : 'Bhavnagar, Gujarat'),
+              _Field(Icons.location_on_rounded, 'Delivery areas', (s.areas.isEmpty ? '—' : s.areas.map((a) => a.$2).join(', '))),
             ]),
           ]);
         }),
@@ -179,16 +176,17 @@ class PartnerProfileDetailScreen extends ConsumerWidget {
 // =====================================================================
 // P16 Vehicle & documents
 // =====================================================================
-class VehiclesScreen extends StatelessWidget {
+class VehiclesScreen extends ConsumerWidget {
   const VehiclesScreen({super.key});
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = ref.watch(appProvider);
     const docs = [
-      (Icons.badge_rounded, Color(0xFF2563EB), 'Driving License', 'Valid till 12 Jan 2030', true),
-      (Icons.description_rounded, Color(0xFF2563EB), 'RC Book', 'Valid till 10 Mar 2029', true),
-      (Icons.shield_rounded, Color(0xFFF97316), 'Insurance', 'Valid till 25 Aug 2029', true),
-      (Icons.eco_rounded, Color(0xFF16A34A), 'Pollution Certificate', 'Valid till 14 Feb 2029', true),
-      (Icons.water_drop_rounded, Color(0xFF0EA5E9), 'BIS Licence (water plant)', 'Valid till 2028', true),
+      (Icons.badge_rounded, Color(0xFF2563EB), 'Driving License', 'Not uploaded yet', false),
+      (Icons.description_rounded, Color(0xFF2563EB), 'RC Book', 'Not uploaded yet', false),
+      (Icons.shield_rounded, Color(0xFFF97316), 'Insurance', 'Not uploaded yet', false),
+      (Icons.eco_rounded, Color(0xFF16A34A), 'Pollution Certificate', 'Not uploaded yet', false),
+      (Icons.water_drop_rounded, Color(0xFF0EA5E9), 'BIS Licence (water plant)', 'Not uploaded yet', false),
     ];
     return AppPage(
       title: 'My Vehicle & Documents',
@@ -209,10 +207,10 @@ class VehiclesScreen extends StatelessWidget {
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text('Vehicle Details', style: TextStyle(fontWeight: FontWeight.w700, color: c.text, fontSize: 15)),
                     const Gap(4),
-                    Text('Vehicle Type', style: TextStyle(color: c.muted, fontSize: 12.5)),
-                    Text('Two Wheeler', style: TextStyle(color: c.text)),
+                    Text('Vehicle', style: TextStyle(color: c.muted, fontSize: 12.5)),
+                    Text(s.vehicle.isEmpty ? 'Not added' : s.vehicle, style: TextStyle(color: c.text)),
                     Text('Vehicle Number', style: TextStyle(color: c.muted, fontSize: 12.5)),
-                    Text('GJ04 AB 1234', style: TextStyle(color: c.text)),
+                    Text(s.vehicleNo.isEmpty ? '—' : s.vehicleNo, style: TextStyle(color: c.text)),
                     const Gap(6),
                     OutlinedButton(
                       style: OutlinedButton.styleFrom(minimumSize: const Size(110, 36)),
@@ -231,10 +229,10 @@ class VehiclesScreen extends StatelessWidget {
                   title: d.$3,
                   subtitle: d.$4,
                   trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                    const Pill('Verified', tone: Tone.ok, icon: Icons.check_circle_rounded),
+                    if (d.$5) const Pill('Verified', tone: Tone.ok, icon: Icons.check_circle_rounded) else const Pill('Pending', tone: Tone.gold),
                     Icon(Icons.chevron_right_rounded, color: c.text),
                   ]),
-                  onTap: () => toast(context, 'Opens ${d.$3}'),
+                  onTap: () => toast(context, 'Document upload comes in the next version'),
                 ),
             ]),
             const InfoBox('Please keep your documents valid. Expired documents may lead to account suspension.'),
@@ -252,11 +250,7 @@ class DeliveryAreaScreen extends ConsumerWidget {
   const DeliveryAreaScreen({super.key});
 
   Future<void> _add(BuildContext context, WidgetRef ref) async {
-    final p = await pickOnMap(context, title: 'Centre of a delivery area', searchFirst: true, radiusKm: 3, confirmLabel: 'Use this as area centre');
-    if (p == null || !context.mounted) return;
-    final name = TextEditingController(text: p.area.isNotEmpty ? p.area : p.label.split(',').first);
-    var radius = 2;
-    const options = [1.0, 2.0, 3.0, 5.0, 8.0];
+    final name = TextEditingController(), city = TextEditingController(), pins = TextEditingController();
     final ok = await showModalBottomSheet<bool>(
       context: context,
       backgroundColor: Colors.white,
@@ -264,26 +258,24 @@ class DeliveryAreaScreen extends ConsumerWidget {
       isScrollControlled: true,
       builder: (ctx) => Theme(
         data: AppTheme.light,
-        child: StatefulBuilder(
-          builder: (ctx, set) => Padding(
-            padding: EdgeInsets.fromLTRB(20, 0, 20, 20 + MediaQuery.of(ctx).viewInsets.bottom),
-            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Text('New delivery area', style: sora(20, color: ctx.c.text)),
-              const SizedBox(height: 6),
-              Muted(p.full.isNotEmpty ? p.full : p.label, size: 13),
-              const SizedBox(height: 12),
-              TextField(controller: name, decoration: fieldDecoration(ctx, hint: 'Area name'), textCapitalization: TextCapitalization.words),
-              const SizedBox(height: 10),
-              ChoiceChips(labels: [for (final r in options) kmText(r)], selected: {radius}, onTap: (i) => set(() => radius = i)),
-              const SizedBox(height: 16),
-              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add area')),
-            ]),
-          ),
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(20, 0, 20, 20 + MediaQuery.of(ctx).viewInsets.bottom),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text('New delivery area', style: sora(20, color: ctx.c.text)),
+            const SizedBox(height: 12),
+            TextField(controller: name, decoration: fieldDecoration(ctx, hint: 'Area name, e.g. Adajan'), textCapitalization: TextCapitalization.words),
+            const SizedBox(height: 10),
+            TextField(controller: city, decoration: fieldDecoration(ctx, hint: 'City'), textCapitalization: TextCapitalization.words),
+            const SizedBox(height: 10),
+            TextField(controller: pins, keyboardType: TextInputType.number, decoration: fieldDecoration(ctx, hint: 'Pincode(s), comma separated')),
+            const SizedBox(height: 16),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add area')),
+          ]),
         ),
       ),
     );
-    if (ok != true || name.text.trim().length < 2) return;
-    final done = await ref.read(appProvider.notifier).addArea(name.text.trim(), p.city, p.lat, p.lng, options[radius]);
+    if (ok != true) return;
+    final done = await ref.read(appProvider.notifier).addArea(name.text.trim(), city.text.trim(), pins.text.trim());
     if (done && context.mounted) toast(context, '${name.text.trim()} added. Customers there can now find you.');
   }
 
@@ -291,14 +283,6 @@ class DeliveryAreaScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(appProvider);
     final c = context.c;
-    if (!isOnline) {
-      return const AppPage(title: 'My Delivery Area', children: [
-        ListGroup(children: [
-          _Field(Icons.location_on_rounded, 'Assigned Zone', 'Bhavnagar - West'),
-          _Field(Icons.route_rounded, 'Assigned Route', 'Route 12'),
-        ]),
-      ]);
-    }
     return AppPage(
       title: 'My Delivery Area',
       bottom: s.isOwner ? FilledButton.icon(onPressed: () => _add(context, ref), icon: const Icon(Icons.add_location_alt_outlined), label: const Text('Add a delivery area')) : null,
@@ -314,7 +298,7 @@ class DeliveryAreaScreen extends ConsumerWidget {
               icon: Icons.location_on_rounded,
               tone: Tone.ok,
               title: [a.$2, if (a.$3.isNotEmpty && a.$3 != a.$2) a.$3].join(', '),
-              subtitle: 'Radius ${kmText(a.$4)}',
+              subtitle: 'Pincode ${a.$4}',
               chevron: false,
               trailing: s.isOwner && s.areas.length > 1
                   ? IconButton(
@@ -353,20 +337,20 @@ class ManagerScreen extends StatelessWidget {
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(isOnline ? 'JalLink Support' : 'Harshit Patel', style: sora(19, color: c.text)),
+                    Text('JalLink Support', style: sora(19, color: c.text)),
                     const Gap(4),
                     const Pill('Your Assigned Manager', tone: Tone.ok, icon: Icons.check_circle_rounded),
                     const Gap(8),
                     Text('Manager ID', style: TextStyle(color: c.muted, fontSize: 12.5)),
-                    Text(isOnline ? 'Assigned when you go live' : 'MGR001', style: TextStyle(color: c.text, fontWeight: FontWeight.w600)),
+                    Text('Assigned when you go live', style: TextStyle(color: c.text, fontWeight: FontWeight.w600)),
                   ]),
                 ),
               ]),
             ),
             const Gap(10),
             ListGroup(children: [
-              _Field(Icons.call_rounded, 'Mobile Number', isOnline ? 'Not assigned yet' : '+91 98765 11111',
-                  trailing: IconButton.filledTonal(onPressed: () => toast(context, isOnline ? 'A manager is assigned when JalLink goes live' : 'Calling Harshit…'), icon: Icon(Icons.call_rounded, color: c.primary))),
+              _Field(Icons.call_rounded, 'Mobile Number', 'Not assigned yet',
+                  trailing: IconButton.filledTonal(onPressed: () => toast(context, 'A manager is assigned when JalLink goes live'), icon: Icon(Icons.call_rounded, color: c.primary))),
               _Field(Icons.mail_rounded, 'Message on WhatsApp', 'Chat with your manager',
                   trailing: IconButton.filledTonal(onPressed: () => toast(context, 'Opening WhatsApp…'), icon: const Icon(Icons.chat_rounded, color: Color(0xFF25D366)))),
             ]),
@@ -404,8 +388,8 @@ class PartnerHelpScreen extends StatelessWidget {
             const Muted('We are here to help you.', align: TextAlign.center),
             const Gap(14),
             ListGroup(children: [
-              row(Icons.call_rounded, const Color(0xFF16A34A), 'Call Support', '+91 1800 123 4567', trailing: Icons.call_rounded),
-              row(Icons.chat_rounded, const Color(0xFF25D366), 'WhatsApp Support', '+91 98765 00000'),
+              row(Icons.call_rounded, const Color(0xFF16A34A), 'Call Support', 'Number shared when JalLink goes live', trailing: Icons.call_rounded),
+              row(Icons.chat_rounded, const Color(0xFF25D366), 'WhatsApp Support', 'Number shared when JalLink goes live'),
               row(Icons.report_rounded, const Color(0xFFE11D48), 'Raise a Complaint', 'Report your issue to JalLink team'),
               row(Icons.format_list_bulleted_rounded, const Color(0xFF7C3AED), 'My Complaints', 'View status of submitted complaints'),
               row(Icons.help_rounded, const Color(0xFFF59E0B), 'Frequently Asked Questions', 'Get answers to common queries'),

@@ -8,7 +8,7 @@ if (-not (git config user.email)) {
   git config user.email "RitulKevadiya17@users.noreply.github.com"
 }
 git add -A
-git commit -m "JalLink demo: Flutter app, Node API, Postgres migrations, Render config" 2>$null
+git commit -m "Real data only: pincode service areas, manual address, partner sign-up, rider invites" 2>$null
 if ($LASTEXITCODE -ne 0) { Write-Host "(nothing new to commit)" }
 $ErrorActionPreference = "Continue"
 git remote remove origin 2>$null

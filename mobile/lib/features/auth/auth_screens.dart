@@ -7,12 +7,9 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
-import '../../data/api.dart';
 import '../../data/app_state.dart';
-import '../../data/location.dart';
-import '../../data/connection.dart';
 import '../../data/models.dart';
-import '../common/map_picker.dart';
+import '../../data/remote.dart';
 
 const _teal = Color(0xFF3FD8D2);
 const _authGradient = LinearGradient(colors: [Color(0xFF52E5DC), Color(0xFF1592C4)]);
@@ -74,9 +71,8 @@ class _AuthButton extends StatelessWidget {
 
 /// Red-bordered message panel with "Continue offline".
 class _AuthError extends StatelessWidget {
-  const _AuthError({required this.message, this.onOffline});
+  const _AuthError({required this.message});
   final String message;
-  final VoidCallback? onOffline;
   @override
   Widget build(BuildContext context) => Container(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
@@ -91,20 +87,6 @@ class _AuthError extends StatelessWidget {
             const SizedBox(width: 12),
             Expanded(child: Text(message, style: const TextStyle(color: Color(0xFFF3E3DC), fontSize: 15.5, height: 1.4))),
           ]),
-          if (onOffline != null) const SizedBox(height: 12),
-          if (onOffline != null)
-          Material(
-            color: const Color(0xFF2A2324),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(30), side: const BorderSide(color: Color(0xFF3E3536))),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(30),
-              onTap: onOffline,
-              child: const SizedBox(
-                height: 50,
-                child: Center(child: Text('Continue offline', style: TextStyle(color: _teal, fontWeight: FontWeight.w700, fontSize: 16))),
-              ),
-            ),
-          ),
         ]),
       );
 }
@@ -119,15 +101,6 @@ class _LegalLinks extends StatelessWidget {
       ]);
 }
 
-void _continueOffline(BuildContext context, WidgetRef ref) {
-  final s = ref.read(appProvider);
-  if (s.role == AppRole.partner) {
-    context.go('/p/today');
-  } else {
-    ref.read(appProvider.notifier).loadReturningCustomer();
-    context.go('/c/home');
-  }
-}
 
 // =====================================================================
 // 01 Login
@@ -249,12 +222,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   const Gap(22),
                   _AuthError(
                       message: 'Please wait a few seconds before asking for a new code.',
-                      onOffline: isOnline
-                          ? null
-                          : () {
-                              ref.read(appProvider.notifier).login(_role, '+91${_phone.text}');
-                              _continueOffline(context, ref);
-                            }),
+                      ),
                 ],
                 const Spacer(),
                 const Gap(30),
@@ -281,6 +249,7 @@ class OtpScreen extends ConsumerStatefulWidget {
 
 class _OtpScreenState extends ConsumerState<OtpScreen> {
   static const _len = 4;
+  /// Test build: the OTP is always 1234 (no SMS yet).
   static const _demoCode = '1234';
   String _code = '';
   bool _wrong = false;
@@ -318,40 +287,20 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
   String _error = 'That code is not right. Check and try again.';
 
   Future<void> _verify() async {
-    if (isOnline) {
-      setState(() => _busy = true);
-      final (err, isNew) = await ref.read(appProvider.notifier).verifyOtp(_code);
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _wrong = err != null;
-        if (err != null) _error = err;
-      });
-      if (err != null) return;
-      final s = ref.read(appProvider);
-      final partnerSetup = ref.read(appProvider.notifier).needsPartnerSetup;
-      context.go(s.role == AppRole.partner ? (partnerSetup ? '/p/setup' : '/p/today') : (isNew || s.address == null ? '/setup' : '/c/home'));
-      return;
-    }
-    // Offline demo: only the demo code is accepted.
-    if (_code != _demoCode) {
-      setState(() => _wrong = true);
-      return;
-    }
+    setState(() => _busy = true);
+    final (err, isNew) = await ref.read(appProvider.notifier).verifyOtp(_code);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _wrong = err != null;
+      if (err != null) _error = err;
+    });
+    if (err != null) return;
     final s = ref.read(appProvider);
-    if (s.role == AppRole.partner) {
-      context.go('/p/today');
-      return;
-    }
-    // Same customer coming back (demo: their saved copy lives with the partner request).
-    final conn = ref.read(connectionProvider);
-    if (conn.snapshot != null && conn.customerPhone == s.phone) {
-      ref.read(appProvider.notifier).restore(conn.snapshot!);
-      context.go('/c/home');
-      return;
-    }
-    context.go('/setup');
+    final partnerSetup = ref.read(appProvider.notifier).needsPartnerSetup;
+    context.go(s.role == AppRole.partner ? (partnerSetup ? '/p/setup' : '/p/today') : (isNew || s.address == null ? '/setup' : '/c/home'));
   }
+
 
   Widget _keyButton(String k) => Material(
         color: const Color(0xFF0E151C),
@@ -430,7 +379,7 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
               _code = _demoCode;
               _wrong = false;
             }),
-            child: const Text('Use demo code', style: TextStyle(fontSize: 16, color: _teal, fontWeight: FontWeight.w700)),
+            child: const Text('Fill test code 1234', style: TextStyle(fontSize: 16, color: _teal, fontWeight: FontWeight.w700)),
           ),
         ]),
         const Gap(26),
@@ -451,7 +400,7 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
           ),
         if (_wrong) ...[
           const Gap(6),
-          _AuthError(message: _error, onOffline: isOnline ? null : () => _continueOffline(context, ref)),
+          _AuthError(message: _error),
         ],
         const Gap(18),
         _AuthButton(label: _busy ? 'Checking…' : 'Verify and continue', onTap: _code.length == _len && !_busy ? _verify : null),
@@ -471,175 +420,119 @@ class AddressSetupScreen extends ConsumerStatefulWidget {
   ConsumerState<AddressSetupScreen> createState() => _AddressSetupScreenState();
 }
 
+/// Address typed by hand. Matching with delivery partners uses the pincode.
 class _AddressSetupScreenState extends ConsumerState<AddressSetupScreen> {
-  final _name = TextEditingController(text: isOnline ? '' : 'Aarav Patel');
-  final _flat = TextEditingController(text: isOnline ? '' : 'Flat 4, Shree Complex');
-  final _landmark = TextEditingController();
+  late final _name = TextEditingController(text: ref.read(appProvider).name);
+  final _flat = TextEditingController();
+  final _street = TextEditingController();
   final _area = TextEditingController();
-  int _floor = 1;
-  bool _located = false;
-  bool _outside = false; // offline demo: pretend the pin is outside every partner's area
-  bool _saving = false, _locating = false;
-  Place? _place; // online: the real pin
+  final _city = TextEditingController();
+  final _pincode = TextEditingController();
+  final _landmark = TextEditingController();
+  int _floor = 0;
+  bool _saving = false;
 
   @override
   void dispose() {
-    _name.dispose();
-    _flat.dispose();
-    _landmark.dispose();
-    _area.dispose();
+    for (final c in [_name, _flat, _street, _area, _city, _pincode, _landmark]) {
+      c.dispose();
+    }
     super.dispose();
   }
 
-  /// Option 1: GPS, then the map to fine-tune the pin.
-  Future<void> _useGps() async {
-    final ok = await confirmSheet(context,
-        title: 'Use your location?',
-        body: 'JalLink uses your location only to place the pin on your building, so delivery partners near you can find you.',
-        confirm: 'Continue',
-        cancel: 'Not now');
-    if (!ok || !mounted) return;
-    setState(() => _locating = true);
-    final g = await currentLocation();
+  bool get _ready =>
+      _name.text.trim().length >= 2 &&
+      _flat.text.trim().isNotEmpty &&
+      _area.text.trim().isNotEmpty &&
+      _city.text.trim().isNotEmpty &&
+      RegExp(r'^[1-9]\d{5}$').hasMatch(_pincode.text.trim());
+
+  void _useServed(ServedArea a) => setState(() {
+        _area.text = a.name;
+        _city.text = a.city;
+        _pincode.text = a.pincode;
+      });
+
+  Future<void> _save() async {
+    setState(() => _saving = true);
+    final line1 = [_flat.text.trim(), _street.text.trim()].where((x) => x.isNotEmpty).join(', ');
+    final ok = await ref.read(appProvider.notifier).saveAddress(
+          Address(
+            label: 'Home',
+            line1: line1,
+            area: _area.text.trim(),
+            city: _city.text.trim(),
+            pincode: _pincode.text.trim(),
+            floor: _floor,
+            landmark: _landmark.text.trim().isEmpty ? null : _landmark.text.trim(),
+          ),
+          name: _name.text.trim(),
+        );
     if (!mounted) return;
-    setState(() => _locating = false);
-    if (g == null) return;
-    await _openMap(Place(lat: g.$1, lng: g.$2, fromGps: true), search: false);
+    setState(() => _saving = false);
+    if (!ok) return;
+    if (context.canPop()) {
+      context.pop();
+    } else {
+      context.go('/c/home');
+    }
   }
-
-  /// Option 2: search the address (or pick an area where partners deliver), then the map.
-  Future<void> _manual() => _openMap(_place, search: true);
-
-  Future<void> _openMap(Place? start, {required bool search}) async {
-    final areas = await servedAreas();
-    if (!mounted) return;
-    final p = await pickOnMap(context, title: 'Set your delivery location', start: start, searchFirst: search, suggestions: areas);
-    if (p == null || !mounted) return;
-    setState(() {
-      _place = p;
-      _located = true;
-      _area.text = p.areaLine.isNotEmpty ? p.areaLine : p.label;
-      if (_flat.text.trim().isEmpty && p.street.isNotEmpty) _flat.text = p.street;
-    });
-  }
-
-  bool get _ready => _located && _flat.text.trim().isNotEmpty && (!isOnline || (_name.text.trim().isNotEmpty && _area.text.trim().isNotEmpty));
 
   @override
   Widget build(BuildContext context) {
     final c = context.c;
     final rules = ref.watch(rulesProvider);
     final premium = rules.tierForFloor(_floor) == Tier.premium;
+    final served = ref.watch(servedAreasProvider);
+    InputDecoration d(String hint) => fieldDecoration(context, hint: hint);
     return AppPage(
       title: 'Where should we deliver?',
-      subtitle: 'Only asked once',
+      subtitle: 'Delivery partners who serve your pincode will show up',
       showBack: context.canPop(),
       bottom: FilledButton(
-        onPressed: _ready && !_saving
-            ? () async {
-                setState(() => _saving = true);
-                final ok = await ref.read(appProvider.notifier).saveAddress(
-                    Address(
-                      label: 'Home',
-                      line1: _flat.text,
-                      area: isOnline ? _area.text.trim() : (_outside ? 'Sihor 364240' : 'Waghawadi Road, Bhavnagar 364002'),
-                      city: isOnline ? _place?.city : null,
-                      pincode: isOnline ? _place?.pincode : null,
-                      floor: _floor,
-                      landmark: _landmark.text.trim().isEmpty ? null : _landmark.text.trim(),
-                      // Online: the real pin. Offline demo: Waghawadi Road (served) or Sihor (not served).
-                      lat: isOnline ? _place!.lat : (_outside ? 21.7100 : 21.7598),
-                      lng: isOnline ? _place!.lng : (_outside ? 71.9600 : 72.1495),
-                    ),
-                    name: _name.text.trim());
-                if (!context.mounted) return;
-                setState(() => _saving = false);
-                if (!ok) return;
-                if (context.canPop()) {
-                  context.pop();
-                } else {
-                  context.go('/c/home');
-                }
-              }
-            : null,
+        onPressed: _ready && !_saving ? _save : null,
         child: Text(_saving ? 'Saving…' : 'Save and continue'),
       ),
       children: [
-        const FieldLabel('Your name'),
-        TextField(controller: _name, decoration: fieldDecoration(context), textCapitalization: TextCapitalization.words, onChanged: (_) => setState(() {})),
-        const FieldLabel('Address'),
-        if (isOnline) ...[
-          if (_place != null)
-            AppCard(
-              child: Row(children: [
-                IconChip(Icons.location_on_rounded, tone: Tone.primary),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(_place!.label, style: TextStyle(fontWeight: FontWeight.w700, color: c.text)),
-                    if (_place!.full.isNotEmpty) Muted(_place!.full, size: 12.5),
-                  ]),
-                ),
-                TextButton(onPressed: () => _openMap(_place, search: false), child: const Text('Change')),
-              ]),
-            )
-          else
-            AppCard(
-              padding: EdgeInsets.zero,
-              child: Column(children: [
-                RowTile(
-                  icon: Icons.my_location_rounded,
-                  title: _locating ? 'Getting your location…' : 'Use my current location',
-                  subtitle: 'Then check the pin on the map',
-                  onTap: _locating ? null : _useGps,
-                ),
-                RowTile(icon: Icons.edit_location_alt_outlined, title: 'Enter address manually', subtitle: 'Search your society, street or area', onTap: _manual),
-              ]),
-            ),
-          const Gap(10),
-          TextField(controller: _area, decoration: fieldDecoration(context, hint: 'Area, city, pincode'), onChanged: (_) => setState(() {})),
-        ] else ...[
-        AppCard(
-          padding: EdgeInsets.zero,
-          onTap: () async {
-            // Real app: show a one-line reason, then ask for location permission, then open the map pin.
-            final ok = await confirmSheet(context,
-                title: 'Use your location?',
-                body: 'JalLink uses your location only to place the pin on your building, so delivery partners can find you.',
-                confirm: 'Allow while using the app',
-                cancel: 'Type the address instead');
-            if (ok) setState(() => _located = true);
-          },
-          child: Column(children: [
-            Container(
-              height: 110,
-              color: c.surface2,
-              alignment: Alignment.center,
-              child: Icon(Icons.location_on_rounded, size: 34, color: _located ? c.primary : c.muted),
-            ),
-            RowTile(
-              icon: Icons.my_location_rounded,
-              title: _located ? 'Pin placed' : 'Use my current location',
-              subtitle: _located ? (_outside ? 'Sihor 364240' : 'Waghawadi Road, Bhavnagar 364002') : 'Tap to place the pin on your building',
-              chevron: false,
-            ),
+        const FieldLabel('Your name', required: true),
+        TextField(controller: _name, decoration: d('Full name'), textCapitalization: TextCapitalization.words, onChanged: (_) => setState(() {})),
+        const FieldLabel('House / flat / building', required: true),
+        TextField(controller: _flat, decoration: d('e.g. B-402, Shanti Residency'), textCapitalization: TextCapitalization.words, onChanged: (_) => setState(() {})),
+        const FieldLabel('Street / society'),
+        TextField(controller: _street, decoration: d('Street or society name (optional)'), textCapitalization: TextCapitalization.words),
+        if (served.valueOrNull?.isNotEmpty == true) ...[
+          const FieldLabel('Areas where JalLink delivers'),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final a in served.requireValue)
+              ActionChip(
+                avatar: const Icon(Icons.local_shipping_outlined, size: 18),
+                label: Text('${a.name}, ${a.city} · ${a.pincode}'),
+                onPressed: () => _useServed(a),
+              ),
           ]),
-        ),
-        Align(
-          alignment: Alignment.centerRight,
-          child: TextButton(
-            onPressed: () => setState(() {
-              _outside = !_outside;
-              _located = true;
-            }),
-            child: Text(_outside ? 'Demo: use Bhavnagar pin (served)' : 'Demo: try a pin outside the service area'),
-          ),
-        ),
+          const Hint('Tap your area to fill it in, or type your own below.'),
         ],
+        const FieldLabel('Area / locality', required: true),
+        TextField(controller: _area, decoration: d('e.g. Adajan'), textCapitalization: TextCapitalization.words, onChanged: (_) => setState(() {})),
         const Gap(10),
-        TextField(controller: _flat, decoration: fieldDecoration(context, hint: 'House / flat / building'), onChanged: (_) => setState(() {})),
-        const Gap(10),
-        TextField(controller: _landmark, decoration: fieldDecoration(context, hint: 'Landmark (optional)')),
+        Row(children: [
+          Expanded(
+            child: TextField(controller: _city, decoration: d('City'), textCapitalization: TextCapitalization.words, onChanged: (_) => setState(() {})),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: TextField(
+              controller: _pincode,
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: d('Pincode').copyWith(counterText: ''),
+              onChanged: (_) => setState(() {}),
+            ),
+          ),
+        ]),
+        const FieldLabel('Landmark'),
+        TextField(controller: _landmark, decoration: d('Near… (optional)')),
         const FieldLabel('Which floor?'),
         ChoiceChips(labels: const ['Ground', '1st', '2nd', '3rd', '4th+'], selected: {_floor > 4 ? 4 : _floor}, onTap: (i) => setState(() => _floor = i)),
         const Gap(14),
@@ -651,7 +544,7 @@ class _AddressSetupScreenState extends ConsumerState<AddressSetupScreen> {
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(premium ? 'Premium rates apply' : 'Standard rates apply', style: TextStyle(fontWeight: FontWeight.w600, color: c.text)),
-                Muted(premium ? 'From the ${rules.premiumFromFloor}nd floor up, carrying jars costs a little more.' : 'Ground and 1st floor. Premium rates start from the 2nd floor.'),
+                Muted(premium ? 'From the ${rules.premiumFromFloor}nd floor up, carrying bottles costs a little more.' : 'Ground and 1st floor. Premium rates start from the 2nd floor.'),
               ]),
             ),
           ]),

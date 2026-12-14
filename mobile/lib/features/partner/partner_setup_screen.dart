@@ -6,8 +6,6 @@ import 'package:go_router/go_router.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../../data/app_state.dart';
-import '../../data/location.dart';
-import '../common/map_picker.dart';
 
 /// First login of a new delivery-partner number: set up the business.
 /// Creates the fleet owner, the delivery area (circle around a point), prices, time slots and Route 1.
@@ -33,10 +31,9 @@ class _PartnerSetupScreenState extends ConsumerState<PartnerSetupScreen> {
   List<(int, int)> _plans = []; // (bottles, validity days)
   List<String> _slotOptions = ['07:00-09:00', '09:00-11:00', '17:00-19:00'];
   final Set<int> _slots = {0};
-  List<double> _radiusOptions = [1, 2, 3, 5, 8];
 
   /// Areas this partner delivers to (each: name, city, centre, radius).
-  final List<_AreaDraft> _areas = [];
+  final List<_AreaDraft> _areas = [_AreaDraft()];
   bool _loading = true, _saving = false;
 
   @override
@@ -58,7 +55,6 @@ class _PartnerSetupScreenState extends ConsumerState<PartnerSetupScreen> {
         }
       }
       _slotOptions = [for (final s in (f['slots'] as List)) '$s'];
-      _radiusOptions = [for (final r in (f['radiusKm'] as List)) (r as num).toDouble()];
     }
     setState(() => _loading = false);
   }
@@ -66,7 +62,7 @@ class _PartnerSetupScreenState extends ConsumerState<PartnerSetupScreen> {
   @override
   void dispose() {
     for (final a in _areas) {
-      a.name.dispose();
+      a.dispose();
     }
     for (final c in [_name, _business, _water, _vehicleModel, _vehicleNo, _bankHolder, _bankName, _bankLast4, _ifsc]) {
       c.dispose();
@@ -89,22 +85,7 @@ class _PartnerSetupScreenState extends ConsumerState<PartnerSetupScreen> {
     return '${h(p[0])} – ${h(p[1])}';
   }
 
-  /// Add a delivery area: map first (GPS or search), then name + radius.
-  Future<void> _addArea({bool gps = false}) async {
-    Place? start;
-    if (gps) {
-      final g = await currentLocation();
-      if (g == null || !mounted) return;
-      start = Place(lat: g.$1, lng: g.$2, fromGps: true);
-    } else if (_areas.isNotEmpty) {
-      start = _areas.last.place;
-    }
-    if (!mounted) return;
-    final p = await pickOnMap(context, title: 'Centre of a delivery area', start: start, searchFirst: !gps, radiusKm: 3, confirmLabel: 'Use this as area centre');
-    if (p == null || !mounted) return;
-    setState(() => _areas.add(_AreaDraft(p, TextEditingController(text: p.area.isNotEmpty ? p.area : p.label.split(',').first), 2)));
-  }
-  bool get _valid => _name.text.trim().length >= 2 && _areas.isNotEmpty && _areas.every((a) => a.name.text.trim().length >= 2) && _slots.isNotEmpty;
+  bool get _valid => _name.text.trim().length >= 2 && _areas.isNotEmpty && _areas.every((a) => a.valid) && _slots.isNotEmpty;
 
   Future<void> _submit() async {
     setState(() => _saving = true);
@@ -112,8 +93,7 @@ class _PartnerSetupScreenState extends ConsumerState<PartnerSetupScreen> {
       'name': _name.text.trim(),
       'businessName': _business.text.trim().isEmpty ? _name.text.trim() : _business.text.trim(),
       'areas': [
-        for (final a in _areas)
-          {'name': a.name.text.trim(), 'city': a.place.city, 'lat': a.place.lat, 'lng': a.place.lng, 'radiusKm': _radiusOptions[a.radius]},
+        for (final a in _areas) {'name': a.name.text.trim(), 'city': a.city.text.trim(), 'pincodes': a.pincodes.text.trim()},
       ],
       'slots': [for (final i in _slots.toList()..sort()) _slotOptions[i]],
       'prices': {
@@ -178,38 +158,42 @@ class _PartnerSetupScreenState extends ConsumerState<PartnerSetupScreen> {
         TextField(controller: _business, decoration: fieldDecoration(context, hint: 'e.g. Mahesh Water Supply (optional)'), textCapitalization: TextCapitalization.words),
 
         const SectionTitle('Areas you deliver to'),
-        Muted('Add every area you deliver to. Customers whose building is inside any of these circles will see you.'),
+        Muted('Customers whose address has one of these pincodes will see you. Add every area you cover.'),
         const Gap(10),
         for (var i = 0; i < _areas.length; i++)
           AppCard(
             margin: const EdgeInsets.only(bottom: 10),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Row(children: [
-                IconChip(Icons.location_on_rounded, tone: Tone.ok),
-                const SizedBox(width: 10),
-                Expanded(child: Muted(_areas[i].place.full.isNotEmpty ? _areas[i].place.full : _areas[i].place.label, size: 12.5)),
-                IconButton(
-                  icon: Icon(Icons.delete_outline_rounded, color: c.danger),
-                  onPressed: () => setState(() => _areas.removeAt(i).name.dispose()),
-                ),
+                Expanded(child: Text('Area ${i + 1}', style: TextStyle(fontWeight: FontWeight.w700, color: c.text))),
+                if (_areas.length > 1)
+                  IconButton(
+                    icon: Icon(Icons.delete_outline_rounded, color: c.danger),
+                    onPressed: () => setState(() => _areas.removeAt(i).dispose()),
+                  ),
               ]),
-              const Gap(8),
               TextField(controller: _areas[i].name, decoration: fieldDecoration(context, hint: 'Area name, e.g. Adajan'), textCapitalization: TextCapitalization.words, onChanged: (_) => setState(() {})),
               const Gap(8),
-              ChoiceChips(
-                labels: [for (final r in _radiusOptions) kmText(r)],
-                selected: {_areas[i].radius},
-                onTap: (k) => setState(() => _areas[i].radius = k),
-              ),
+              Row(children: [
+                Expanded(child: TextField(controller: _areas[i].city, decoration: fieldDecoration(context, hint: 'City'), textCapitalization: TextCapitalization.words, onChanged: (_) => setState(() {}))),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    controller: _areas[i].pincodes,
+                    keyboardType: TextInputType.number,
+                    decoration: fieldDecoration(context, hint: 'Pincode(s)'),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+              ]),
             ]),
           ),
-        AppCard(
-          padding: EdgeInsets.zero,
-          child: Column(children: [
-            RowTile(icon: Icons.my_location_rounded, title: _areas.isEmpty ? 'Add area at my current location' : 'Add another area at my location', subtitle: 'Stand at your depot or the area centre', onTap: () => _addArea(gps: true)),
-            RowTile(icon: Icons.add_location_alt_outlined, title: 'Add area by searching', subtitle: 'Search an area name, e.g. Adajan, Surat', onTap: _addArea),
-          ]),
+        OutlinedButton.icon(
+          onPressed: () => setState(() => _areas.add(_AreaDraft(city: _areas.isEmpty ? '' : _areas.last.city.text))),
+          icon: const Icon(Icons.add_rounded),
+          label: const Text('Add another area'),
         ),
+        const Hint('Several pincodes for one area? Separate them with commas, e.g. 395009, 395005.'),
 
         const SectionTitle('Your prices'),
         Muted('Price for the whole plan, in rupees. Premium is for customers on the 2nd floor and above.'),
@@ -240,7 +224,7 @@ class _PartnerSetupScreenState extends ConsumerState<PartnerSetupScreen> {
           Expanded(child: TextField(controller: _vehicleNo, decoration: fieldDecoration(context, hint: 'GJ04 AB 1234'), textCapitalization: TextCapitalization.characters)),
         ]),
         const FieldLabel('Water source (optional)'),
-        TextField(controller: _water, decoration: fieldDecoration(context, hint: 'e.g. Own RO plant, Kalanala')),
+        TextField(controller: _water, decoration: fieldDecoration(context, hint: 'e.g. Own RO plant')),
 
         const SectionTitle('Bank for payouts (optional)'),
         const Hint('Test version: bank details are not checked. Enter only the last 4 digits of the account.'),
@@ -269,8 +253,19 @@ class _PartnerSetupScreenState extends ConsumerState<PartnerSetupScreen> {
 }
 
 class _AreaDraft {
-  _AreaDraft(this.place, this.name, this.radius);
-  final Place place;
-  final TextEditingController name;
-  int radius;
+  _AreaDraft({String city = ''}) : city = TextEditingController(text: city);
+  final name = TextEditingController();
+  final TextEditingController city;
+  final pincodes = TextEditingController();
+
+  bool get valid {
+    final pins = pincodes.text.split(RegExp(r'[^0-9]+')).where((x) => x.isNotEmpty).toList();
+    return name.text.trim().length >= 2 && city.text.trim().length >= 2 && pins.isNotEmpty && pins.every((p) => RegExp(r'^[1-9]\d{5}$').hasMatch(p));
+  }
+
+  void dispose() {
+    name.dispose();
+    city.dispose();
+    pincodes.dispose();
+  }
 }

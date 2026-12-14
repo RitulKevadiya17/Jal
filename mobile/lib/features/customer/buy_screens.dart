@@ -42,7 +42,7 @@ class _PartnersScreenState extends ConsumerState<PartnersScreen> {
     final (served, all) = async.requireValue;
     var list = all.where((p) => p.name.toLowerCase().contains(_q.toLowerCase()) || p.area.toLowerCase().contains(_q.toLowerCase())).toList();
     if (_filter == 1) list = list.where((p) => p.rating >= 4.5).toList();
-    list.sort((a, b) => a.acceptingNew == b.acceptingNew ? a.km.compareTo(b.km) : (a.acceptingNew ? -1 : 1));
+    list.sort((a, b) => a.acceptingNew == b.acceptingNew ? b.rating.compareTo(a.rating) : (a.acceptingNew ? -1 : 1));
     final pin = s.address == null ? 'your area' : s.address!.area.split(',').first;
 
     return AppPage(
@@ -61,7 +61,7 @@ class _PartnersScreenState extends ConsumerState<PartnersScreen> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('$open partners deliver to your pin', style: TextStyle(fontWeight: FontWeight.w700, color: c.text)),
+                    Text('$open partner${open == 1 ? '' : 's'} deliver to your pincode', style: TextStyle(fontWeight: FontWeight.w700, color: c.text)),
                     Text(s.address == null ? 'Set your address first' : '${s.address!.line1}, ${s.address!.area}',
                         maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: c.muted, fontSize: 12.5)),
                   ]),
@@ -75,10 +75,10 @@ class _PartnersScreenState extends ConsumerState<PartnersScreen> {
               decoration: fieldDecoration(context, hint: 'Search by name or area', prefix: const Icon(Icons.search_rounded)),
             ),
             const Gap(10),
-            ChoiceChips(labels: const ['Nearest', 'Rated 4.5+'], selected: {_filter}, onTap: (i) => setState(() => _filter = i)),
+            ChoiceChips(labels: const ['All', 'Rated 4.5+'], selected: {_filter}, onTap: (i) => setState(() => _filter = i)),
             for (final p in list) _PartnerCard(p),
             if (list.isEmpty) const Padding(padding: EdgeInsets.only(top: 30), child: Muted('No partner matches. Try another name or area.', align: TextAlign.center)),
-            const Hint('Only partners whose service area covers your pin are shown. After you pay, the partner confirms within 2 hours; until then your payment is only on hold.'),
+            const Hint('Only partners who deliver to your pincode are shown. After you pay, the partner confirms within 2 hours; until then your payment is only on hold.'),
           ]);
         }),
       ],
@@ -113,13 +113,11 @@ class _PartnersScreenState extends ConsumerState<PartnersScreen> {
         else
           FilledButton.icon(
             onPressed: () async {
-              if (isOnline) {
-                try {
-                  await Api.instance.post('/waitlist');
-                } on ApiException catch (e) {
-                  if (mounted) showAppMessage(e.message);
-                  return;
-                }
+              try {
+                await Api.instance.post('/waitlist');
+              } on ApiException catch (e) {
+                if (mounted) showAppMessage(e.message);
+                return;
               }
               setState(() => _waitlisted = true);
               showAppMessage('Added to the waitlist');
@@ -158,10 +156,10 @@ class _PartnerCard extends StatelessWidget {
               const Gap(2),
               Row(children: [
                 const Icon(Icons.star_rounded, color: Color(0xFFF5A524), size: 17),
-                Text(' ${p.rating} (${p.ratingCount})', style: TextStyle(color: c.text, fontSize: 13)),
+                Text(p.ratingCount == 0 ? ' New' : ' ${p.rating} (${p.ratingCount})', style: TextStyle(color: c.text, fontSize: 13)),
                 const SizedBox(width: 10),
                 Icon(Icons.location_on_rounded, color: c.muted, size: 15),
-                Flexible(child: Text(' ${p.km} km · ${p.area}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: c.muted, fontSize: 13))),
+                Flexible(child: Text(' ${p.area}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: c.muted, fontSize: 13))),
               ]),
               const Gap(2),
               Text('Slots: ${p.slots}', style: TextStyle(color: c.muted, fontSize: 12.5)),
@@ -234,7 +232,7 @@ class PartnerProfileScreen extends ConsumerWidget {
             const Gap(6),
             const Pill('Verified by JalLink', icon: Icons.verified_outlined),
             const Gap(8),
-            Muted('★ ${p.rating} from ${p.ratingCount} ratings · delivering since ${p.since}', align: TextAlign.center),
+            Muted(p.ratingCount == 0 ? 'New on JalLink · no ratings yet' : '★ ${p.rating} from ${p.ratingCount} ratings · delivering since ${p.since}', align: TextAlign.center),
           ]),
         ),
         const SectionTitle('Rates (45-day plans)'),
@@ -246,7 +244,6 @@ class PartnerProfileScreen extends ConsumerWidget {
               const SizedBox(width: 80, child: Muted('Premium', align: TextAlign.right)),
             ]),
             for (var i = 0; i < std.length && i < pre.length; i++) row('${std[i].jars} bottles', rs(std[i].price), rs(pre[i].price)),
-            row('Bulk, per bottle', '₹35', '₹38'),
           ]),
         ),
         const Hint('Standard: ground and 1st floor. Premium: 2nd floor and above.'),
@@ -439,17 +436,12 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen> {
     if (!mounted) return;
     if (ok) {
       final ctrl = ref.read(appProvider.notifier);
-      final before = ref.read(appProvider);
-      final amount = ctrl.currentBill().total;
-      // A first plan, or a plan with a different partner, needs the partner to accept.
-      final needsAcceptance = before.subscription == null || before.subscription!.partnerId != before.partnerId;
       final done = await ctrl.buyPlan();
       if (!mounted) return;
       if (!done) {
         setState(() => _paying = false);
         return;
       }
-      if (!isOnline && needsAcceptance) ref.read(connectionProvider.notifier).request(ref.read(appProvider), amount);
     }
     setState(() => _paying = false);
     context.push('/c/pay/result?ok=${ok ? 1 : 0}');
@@ -648,56 +640,18 @@ class BulkOrderScreen extends ConsumerStatefulWidget {
 }
 
 class _BulkOrderScreenState extends ConsumerState<BulkOrderScreen> {
-  int _jars = 10;
-  bool _usePlan = false;
-
   @override
   Widget build(BuildContext context) {
-    final s = ref.watch(appProvider);
-    final rules = ref.watch(rulesProvider);
-    final rate = rules.bulkRate(s.tier);
-    final left = s.subscription?.jarsLeft ?? 0;
-    final canUsePlan = left >= _jars;
-    final pay = _usePlan ? 0 : _jars * rate;
+    final c = context.c;
     return AppPage(
       title: 'Bulk order',
-      subtitle: 'One-time, for events or extra need',
-      bottom: FilledButton(
-        onPressed: _usePlan && !canUsePlan
-            ? null
-            : () {
-                toast(context, _usePlan ? 'Bulk delivery booked from your plan' : 'Bulk order placed');
-                context.pop();
-              },
-        child: Text(_usePlan ? 'Book delivery' : 'Pay ${rs(pay)}'),
-      ),
       children: [
-        const FieldLabel('How many bottles?'),
-        Stepper2(value: _jars, min: 5, max: 50, onChanged: (v) => setState(() => _jars = v)),
-        const FieldLabel('When'),
-        const ListGroup(children: [
-          RowTile(icon: Icons.calendar_month_outlined, title: 'Sat, 5 Dec', subtitle: '9–11 AM'),
-        ]),
-        const FieldLabel('How to pay'),
-        Segmented<bool>(
-          options: [(false, 'Pay ${rs(rate)} a bottle'), (true, 'Use plan bottles ($left left)')],
-          value: _usePlan,
-          onChanged: (v) => setState(() => _usePlan = v),
-        ),
-        if (_usePlan && !canUsePlan) Hint('You have $left bottles left in your plan.', icon: Icons.error_outline_rounded),
+        const Gap(40),
+        Icon(Icons.local_shipping_outlined, size: 56, color: c.primary),
         const Gap(12),
-        AppCard(
-          child: Column(children: [
-            if (_usePlan) ...[
-              KV('Bottles from your plan', '$_jars'),
-              KV('Left after this', '${left - _jars}'),
-            ] else ...[
-              KV('$_jars bottles × ${rs(rate)}', rs(pay)),
-              const KV('Delivery', 'Free'),
-            ],
-            KV('You pay', rs(pay), total: true),
-          ]),
-        ),
+        Text('Coming in the next version', textAlign: TextAlign.center, style: sora(19, color: c.text)),
+        const Gap(6),
+        const Muted('One-time bulk orders (for events or functions) will be available soon. For now, use your plan deliveries.', align: TextAlign.center),
       ],
     );
   }

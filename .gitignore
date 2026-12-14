@@ -19,3 +19,9 @@ key.properties
 # Update archives
 jallink_update_*.tar
 .env*
+
+analyze.txt
+local-tools.txt
+local-db.txt
+local-server.txt
+local-app.txt

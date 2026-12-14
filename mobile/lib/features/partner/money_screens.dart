@@ -6,7 +6,6 @@ import 'package:go_router/go_router.dart';
 import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
-import '../../data/api.dart';
 import '../../data/app_state.dart';
 import 'today_screens.dart';
 
@@ -39,7 +38,8 @@ class PartnerBenefitsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final refs = ref.watch(appProvider).partnerReferrals;
     int n(String st) => refs.where((r) => r.$4 == st).length;
-    const done = 3060, gold = 5100;
+    final done = ref.watch(appProvider.select((s) => s.monthBottles));
+    const gold = 5100;
 
     Widget step(IconData icon, Color col, String t, String s) => Expanded(
           child: Column(children: [
@@ -170,12 +170,12 @@ class PartnerBenefitsScreen extends ConsumerWidget {
                 ]),
                 const Text('Monthly Delivery Target Progress', style: TextStyle(color: _soft, fontSize: 12.5)),
                 const Gap(8),
-                const Bar(done / gold, height: 10, gradient: cyanGradient),
+                Bar((done / gold).clamp(0.0, 1.0), height: 10, gradient: cyanGradient),
                 const Gap(6),
                 Row(children: [
-                  const Text.rich(TextSpan(children: [
-                    TextSpan(text: '3,060', style: TextStyle(color: JalColors.cyan, fontWeight: FontWeight.w700)),
-                    TextSpan(text: ' / 5,100 bottles', style: TextStyle(color: Colors.white)),
+                  Text.rich(TextSpan(children: [
+                    TextSpan(text: '$done', style: const TextStyle(color: JalColors.cyan, fontWeight: FontWeight.w700)),
+                    const TextSpan(text: ' / 5,100 bottles this month', style: TextStyle(color: Colors.white)),
                   ])),
                   const Spacer(),
                   Text('${(done / gold * 100).round()}%', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
@@ -244,11 +244,11 @@ class _HandshakeArt extends StatelessWidget {
 // =====================================================================
 // P8 Refer a delivery partner
 // =====================================================================
-class ReferPartnerScreen extends StatelessWidget {
+class ReferPartnerScreen extends ConsumerWidget {
   const ReferPartnerScreen({super.key});
-  static const _code = 'JLDP0123';
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final code = ref.watch(appProvider.select((s) => s.memberCode));
     Widget share(IconData icon, Color col, String label) => Expanded(
           child: Material(
             color: const Color(0xFF0E2A4C),
@@ -311,7 +311,7 @@ class ReferPartnerScreen extends StatelessWidget {
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(color: JalColors.cyan.withValues(alpha: 0.7), width: 1.4),
                   ),
-                  child: Text(_code, style: sora(22, color: Colors.white).copyWith(letterSpacing: 2)),
+                  child: Text(code, style: sora(22, color: Colors.white).copyWith(letterSpacing: 2)),
                 ),
               ),
               const SizedBox(width: 10),
@@ -323,7 +323,7 @@ class ReferPartnerScreen extends StatelessWidget {
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
                 onPressed: () {
-                  Clipboard.setData(const ClipboardData(text: _code));
+                  Clipboard.setData(ClipboardData(text: code));
                   toast(context, 'Code copied');
                 },
                 icon: const Icon(Icons.copy_rounded, size: 20),
@@ -661,7 +661,7 @@ class _DailyEarningsScreenState extends ConsumerState<DailyEarningsScreen> {
                     ])),
                     Text(rs(total), style: sora(34, color: const Color(0xFF15803D), weight: FontWeight.w800)),
                     Text('12:00 AM – 11:59 PM', style: TextStyle(color: c.text)),
-                    Text('${_day == 0 ? s.todayDeliveries : 28 + _day} deliveries completed', style: TextStyle(color: c.text)),
+                    Text(_day == 0 ? '${s.todayDeliveries} deliveries completed' : 'Earnings for this day', style: TextStyle(color: c.text)),
                   ]),
                 ),
                 const Icon(Icons.bar_chart_rounded, color: Color(0xFF15803D), size: 44),
@@ -882,8 +882,6 @@ class WithdrawConfirmScreen extends ConsumerWidget {
                 if (done) {
                   toast(context, '${rs(amount)} withdrawal requested · usually reaches your bank within 24 hours');
                   context.go('/p/wallet');
-                } else if (!isOnline) {
-                  toast(context, 'Could not withdraw this amount');
                 }
               },
               child: const Text('Confirm & Withdraw'),
@@ -918,7 +916,7 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
     // (date, title, amount, kind)
     final rows = <(String, String, int, String)>[
       for (var i = 0; i < s.last7.length; i++)
-        (isOnline ? s.last7[i].$1 : dateFull(DateTime.now().subtract(Duration(days: i))), 'Total earnings', s.last7[i].$2, 'earning'),
+        (s.last7[i].$1, 'Total earnings', s.last7[i].$2, 'earning'),
       for (final r in s.partnerReferrals.where((r) => r.$4 == 'Bonus Received')) (r.$2.replaceFirst('Joined: ', ''), 'Joining Bonus · ${r.$1}', _bonusPerReferral, 'bonus'),
       for (final w in s.withdrawals.where((w) => w.$3 != 'Failed')) (w.$2.split(',').first, 'Withdrawn to bank', -w.$1, 'withdrawal'),
     ];

@@ -8,6 +8,7 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../../data/app_state.dart';
 import '../../data/models.dart';
+import '../../data/remote.dart';
 
 // =====================================================================
 // 13 Delivery days
@@ -23,7 +24,12 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
   late Set<int> _days;
   late int _jars;
   late int _slot;
-  static const _slots = ['7–9 AM', '9–11 AM', '4–6 PM'];
+  /// The partner's delivery slots, e.g. "7–9 AM, 5–7 PM".
+  late final List<String> _slots = () {
+    final p = ref.read(appProvider).partner?.slots ?? '';
+    final list = p.split(',').map((x) => x.trim()).where((x) => x.isNotEmpty).toList();
+    return list.isEmpty ? ['Any time'] : list;
+  }();
 
   @override
   void initState() {
@@ -33,7 +39,7 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
     _days = {...?s?.weekdays};
     if (_days.isEmpty) _days = {1, 3, 5};
     _jars = s?.jarsPerDelivery ?? 1;
-    _slot = s == null ? 1 : _slots.indexOf(s.slot).clamp(0, 2);
+    _slot = s == null ? 0 : _slots.indexOf(s.slot).clamp(0, _slots.length - 1);
   }
 
   /// Estimate whether the plan's jars last until validity ends.
@@ -308,7 +314,8 @@ class DeliveryDetailsScreen extends ConsumerWidget {
     final ctrl = ref.read(appProvider.notifier);
     final c = context.c;
     final next = ctrl.nextDelivery();
-    const code = '4821';
+    final handover = ref.watch(deliveryCodeProvider).valueOrNull;
+    final code = handover?.$1;
     Widget step(String t, String sub, bool done, bool last) => Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Column(children: [
             CircleAvatar(
@@ -331,7 +338,7 @@ class DeliveryDetailsScreen extends ConsumerWidget {
       children: [
         AppCard(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(next == null ? 'Nothing scheduled' : '${dayShort(next)} · ${s.schedule?.slot ?? '9–11 AM'}', style: sora(19, color: c.text)),
+            Text(next == null ? 'Nothing scheduled' : '${dayShort(next)}${s.schedule == null ? '' : ' · ${s.schedule!.slot}'}', style: sora(19, color: c.text)),
             Muted('${s.schedule?.jarsPerDelivery ?? 1} bottle · ${s.address?.line1 ?? ''}, ${s.address?.floorText.toLowerCase() ?? ''}'),
             const Gap(14),
             step('Scheduled', "Added to ${s.partner?.name ?? 'your partner'}'s list at 8 PM", true, false),
@@ -344,10 +351,13 @@ class DeliveryDetailsScreen extends ConsumerWidget {
           child: Column(children: [
             Text('Show this when your bottle arrives', style: TextStyle(fontWeight: FontWeight.w700, color: c.text)),
             const Gap(12),
+            if (code == null)
+              const Padding(padding: EdgeInsets.all(12), child: Muted('Your code appears here once a delivery is scheduled.', align: TextAlign.center))
+            else ...[
             Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14)),
-              child: QrImageView(data: 'jallink:delivery:JL-30121:nonce-7f3a9c', size: 150, version: QrVersions.auto),
+              child: QrImageView(data: handover!.$2, size: 150, version: QrVersions.auto),
             ),
             const Gap(10),
             const Muted('or tell them the code'),
@@ -363,6 +373,7 @@ class DeliveryDetailsScreen extends ConsumerWidget {
                   child: Text(d, style: sora(26, color: c.text)),
                 ),
             ]),
+            ],
             const Gap(10),
             const Muted('This confirms the delivery and opens your 3-hour window to report a problem.', align: TextAlign.center),
           ]),

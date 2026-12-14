@@ -5,10 +5,8 @@ import 'package:go_router/go_router.dart';
 import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
-import '../../data/api.dart';
 import '../../data/app_state.dart';
 import '../../data/models.dart';
-import '../../data/connection.dart';
 
 const _card = Color(0xFF0C2445);
 const _cardLine = Color(0xFF1B3D63);
@@ -25,7 +23,7 @@ class PartnerHeader extends ConsumerWidget {
     return Row(children: [
       const JalLogo(size: 22),
       const Spacer(),
-      NotifBell(count: 3, onTap: () => context.push('/p/settings')),
+      NotifBell(count: 0, onTap: () => context.push('/p/settings')),
       const SizedBox(width: 8),
       Material(
         color: onDuty ? const Color(0xFF0E3A2C) : _card,
@@ -126,7 +124,6 @@ class _PartnerTodayScreenState extends ConsumerState<PartnerTodayScreen> {
   Widget build(BuildContext context) {
     final s = ref.watch(appProvider);
     final rules = ref.watch(rulesProvider);
-    final ctrl = ref.read(appProvider.notifier);
     final owner = s.isOwner;
 
     int count(StopStatus st) => s.stops.where((x) => x.status == st).length;
@@ -137,23 +134,17 @@ class _PartnerTodayScreenState extends ConsumerState<PartnerTodayScreen> {
     if (_sortByStatus) stops = [...stops]..sort((a, b) => a.status.index.compareTo(b.status.index));
 
     // Earnings: owner sees the whole team's day, a rider sees their own round.
-    final credited = isOnline || owner ? s.todayCredited : bottles(StopStatus.done) * rules.payPerCanStandard + 22000;
-    final processing = isOnline || owner ? s.walletProcessing : s.stops.where((x) => x.status == StopStatus.processing).fold(0, (a, x) => a + x.cans * rules.payPerCan(x.tier));
+    final credited = s.todayCredited;
+    final processing = s.walletProcessing;
     final total = credited + processing;
     final deliveredBottles = (total / rules.payPerCanStandard).round();
 
-    final conn = ref.watch(connectionProvider);
-    final forMe = !isOnline && conn.partnerId == 'p1'; // offline demo: this app is Ramesh Patel's fleet
 
     return TabPage(onRefresh: ref.read(appProvider.notifier).refreshQuiet, children: [
       const PartnerHeader(),
       const Gap(10),
-      if (forMe && conn.status == ConnStatus.requested && owner) ...[const _NewCustomerRequest(), const Gap(10)],
-      if (forMe && conn.status == ConnStatus.accepted) ...[const _StartingTomorrow(), const Gap(10)],
-      if (isOnline)
-        for (final r in s.partnerRequests) ...[_NewCustomerRequest(request: r), const Gap(10)],
-      if (isOnline)
-        for (final x in s.starting) ...[_StartingTomorrow(item: x), const Gap(10)],
+      for (final r in s.partnerRequests) ...[_NewCustomerRequest(request: r), const Gap(10)],
+      for (final x in s.starting) ...[_StartingTomorrow(item: x), const Gap(10)],
       // ---------------- who / vehicle / route ----------------
       Container(
         padding: const EdgeInsets.all(12),
@@ -164,14 +155,14 @@ class _PartnerTodayScreenState extends ConsumerState<PartnerTodayScreen> {
             height: 58,
             alignment: Alignment.center,
             decoration: const BoxDecoration(shape: BoxShape.circle, gradient: LinearGradient(colors: [Color(0xFF6FDCFF), Color(0xFF27B5EE)])),
-            child: Text(owner ? 'RP' : 'SP', style: sora(20, color: const Color(0xFF0A2A4A))),
+            child: Text(_initials(s.memberName), style: sora(20, color: const Color(0xFF0A2A4A))),
           ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('${_greet()},', style: const TextStyle(color: _soft, fontSize: 13.5)),
-              Text(isOnline ? s.memberName : (owner ? 'Ramesh Patel' : 'Suresh Patil'), style: sora(20, color: Colors.white)),
-              Text(isOnline ? '${owner ? 'Delivery Partner' : 'Rider'} • ID: ${s.memberCode}' : (owner ? 'Delivery Partner • ID: JLDP0123' : 'Rider • Ramesh Patel\'s team'),
+              Text(s.memberName, style: sora(20, color: Colors.white)),
+              Text('${owner ? 'Delivery Partner' : 'Rider'} • ID: ${s.memberCode}',
                   style: const TextStyle(color: _soft, fontSize: 12.5)),
             ]),
           ),
@@ -184,14 +175,14 @@ class _PartnerTodayScreenState extends ConsumerState<PartnerTodayScreen> {
       ),
       const Gap(8),
       Row(children: [
-        Expanded(child: _InfoTile(icon: Icons.local_shipping_rounded, label: 'Vehicle', value: isOnline ? s.vehicle : (owner ? 'Tata Ace' : 'Two Wheeler'), sub: isOnline ? s.vehicleNo : (owner ? 'GJ-04 HJ 2210' : 'GJ-04 MN 8871'))),
+        Expanded(child: _InfoTile(icon: Icons.local_shipping_rounded, label: 'Vehicle', value: s.vehicle, sub: s.vehicleNo)),
         const SizedBox(width: 8),
         Expanded(
           child: _InfoTile(
             icon: Icons.location_on_rounded,
             label: 'Route',
-            value: isOnline ? s.routeName : (owner ? 'Route 12' : 'Route 7'),
-            sub: isOnline ? (s.serviceArea ?? '') : 'Bhavnagar West',
+            value: s.routeName,
+            sub: (s.serviceArea ?? ''),
             onTap: () => context.push('/p/area'),
           ),
         ),
@@ -374,15 +365,13 @@ class _PartnerTodayScreenState extends ConsumerState<PartnerTodayScreen> {
         ]),
       ),
       const Gap(14),
-      // Demo switch: see the app as a fleet owner or as a rider in the team.
-      if (!isOnline)
-      Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-        const Text('Demo view:', style: TextStyle(color: _soft, fontSize: 12.5)),
-        TextButton(onPressed: () => ctrl.setOwner(true), child: Text('Fleet owner', style: TextStyle(color: owner ? JalColors.cyan : _soft, fontWeight: owner ? FontWeight.w700 : FontWeight.w400))),
-        TextButton(onPressed: () => ctrl.setOwner(false), child: Text('Rider', style: TextStyle(color: !owner ? JalColors.cyan : _soft, fontWeight: !owner ? FontWeight.w700 : FontWeight.w400))),
-      ]),
       Center(child: TextButton(onPressed: () => context.push('/p/connect'), child: const Text('How this links to the customer app ›', style: TextStyle(color: _soft)))),
     ]);
+  }
+
+  static String _initials(String n) {
+    final p = n.trim().split(RegExp(r'\s+')).where((x) => x.isNotEmpty).toList();
+    return p.isEmpty ? '?' : p.take(2).map((x) => x[0].toUpperCase()).join();
   }
 
   String _greet() {
@@ -656,8 +645,8 @@ class StopDetailScreen extends ConsumerWidget {
     final st = s.stops.firstWhere((x) => x.no == no);
     final (label, tone) = stopPill(st);
     return AppPage(
-      title: 'Order #JL-3012$no',
-      subtitle: 'Today · 9–11 AM slot',
+      title: 'Stop $no',
+      subtitle: 'Today',
       bottom: Column(mainAxisSize: MainAxisSize.min, children: [
         FilledButton(onPressed: st.status == StopStatus.pending ? () => context.push('/p/confirm/$no') : null, child: const Text('Confirm delivery')),
         TextButton(onPressed: st.status == StopStatus.pending ? () => context.push('/p/confirm/$no?away=1') : null, child: const Text('Customer not available?')),
@@ -677,7 +666,7 @@ class StopDetailScreen extends ConsumerWidget {
           ]),
         ),
         const Gap(12),
-        ListGroup(children: [RowTile(icon: Icons.location_on_outlined, tone: Tone.sky, title: st.address.split(' · ').first, subtitle: 'Bhavnagar · ${st.address.split(' · ').last}')]),
+        ListGroup(children: [RowTile(icon: Icons.location_on_outlined, tone: Tone.sky, title: st.address.split(' · ').first, subtitle: st.address.split(' · ').last)]),
         if (st.note != null) ...[
           const Gap(12),
           AppCard(
@@ -704,14 +693,6 @@ class StopDetailScreen extends ConsumerWidget {
           const SizedBox(width: 10),
           Expanded(child: OutlinedButton.icon(onPressed: () => toast(context, 'Opens Google Maps'), icon: const Icon(Icons.navigation_outlined), label: const Text('Navigate'))),
         ]),
-        const SectionTitle('Last deliveries here'),
-        const AppCard(
-          child: Column(children: [
-            KV('Sun, 29 Nov', '1 can · QR'),
-            KV('Fri, 27 Nov', '1 can · code'),
-            KV('Wed, 25 Nov', 'Skipped by customer'),
-          ]),
-        ),
       ],
     );
   }
@@ -729,10 +710,11 @@ class ConfirmDeliveryScreen extends ConsumerStatefulWidget {
 }
 
 class _ConfirmDeliveryScreenState extends ConsumerState<ConfirmDeliveryScreen> {
-  late int _method = widget.away ? 2 : 0;
+  late int _method = widget.away ? 2 : 1; // 4-digit code by default (QR scanning comes later)
   late int _cans = ref.read(appProvider).stops.firstWhere((x) => x.no == widget.no).cans;
   late int _empties = _cans;
-  bool _scanned = false, _photo = false;
+  final bool _scanned = false; // QR scanning comes later
+  bool _photo = false;
   String _code = '';
 
   bool get _ready => switch (_method) { 0 => _scanned, 1 => _code.length == 4, _ => _photo };
@@ -764,7 +746,7 @@ class _ConfirmDeliveryScreenState extends ConsumerState<ConfirmDeliveryScreen> {
         const Gap(16),
         if (_method == 0)
           GestureDetector(
-            onTap: () => setState(() => _scanned = true),
+            onTap: null,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 250),
               height: 230,
@@ -776,7 +758,7 @@ class _ConfirmDeliveryScreenState extends ConsumerState<ConfirmDeliveryScreen> {
               child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                 Icon(_scanned ? Icons.check_circle_rounded : Icons.qr_code_scanner_rounded, size: 58, color: _scanned ? c.ok : c.primary),
                 const Gap(10),
-                Text(_scanned ? 'QR matched · $first, order #JL-3012${widget.no}' : "Point at the QR in $first's app (tap to simulate)",
+                Text(_scanned ? 'QR matched · $first' : "QR scanning comes in the next version. Use the 4-digit code for now.",
                     textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.w600, color: c.text)),
               ]),
             ),
@@ -831,40 +813,19 @@ class PartnerIssueScreen extends StatefulWidget {
 }
 
 class _PartnerIssueScreenState extends State<PartnerIssueScreen> {
-  int _fix = 0;
   @override
   Widget build(BuildContext context) {
     final c = context.c;
     return AppPage(
-      title: 'Issue reported',
-      subtitle: 'Ticket #JL-2058',
-      bottom: FilledButton(
-        onPressed: () {
-          toast(context, 'Response sent to Vikram');
-          context.pop();
-        },
-        child: const Text('Send response'),
-      ),
+      title: 'Customer issues',
       children: [
-        const AppCard(child: RowTile(leading: Avatar('VD'), title: 'Vikram Desai', subtitle: 'Delivered 9:12 AM · reported 10:40 AM', trailing: Pill('Leaking jar', tone: Tone.danger))),
+        const Gap(40),
+        Icon(Icons.verified_rounded, size: 56, color: c.ok),
         const Gap(12),
-        Container(
-          height: 150,
-          decoration: BoxDecoration(color: c.surface2, borderRadius: BorderRadius.circular(16)),
-          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.image_outlined, color: c.muted, size: 30), const Muted("Customer's photo")]),
-        ),
-        const Gap(10),
-        Text('"The jar was leaking from the bottom when I lifted it."', style: TextStyle(fontSize: 15, color: c.text, height: 1.4)),
-        const Gap(12),
-        AppCard(color: c.goldSoft, child: const RowTile(icon: Icons.schedule_rounded, tone: Tone.gold, title: '₹66 on hold', subtitle: 'Released when the issue is resolved')),
-        const FieldLabel('How will you fix it?'),
-        for (final (i, t, sub) in const [
-          (0, 'Replace on next delivery', 'Tomorrow, no extra trip'),
-          (1, 'Replace today', 'Extra trip, before 6 PM'),
-          (2, 'I disagree', 'Send a photo; JalLink support decides'),
-        ])
-          OptionCard(title: t, subtitle: sub, selected: _fix == i, onTap: () => setState(() => _fix = i)),
-        const Hint('No response in 2 hours sends this to JalLink support automatically.'),
+        Text('No open issues', textAlign: TextAlign.center, style: sora(19, color: c.text)),
+        const Gap(6),
+        const Muted('When a customer reports a problem with a delivery (leaking bottle, broken seal, wrong count), it shows up here so you can respond.',
+            align: TextAlign.center),
       ],
     );
   }
@@ -874,22 +835,20 @@ class _PartnerIssueScreenState extends State<PartnerIssueScreen> {
 // New customer request (fleet owner accepts or declines)
 // =====================================================================
 class _NewCustomerRequest extends ConsumerWidget {
-  const _NewCustomerRequest({this.request});
-  /// Online: the server's request. Offline demo: read from the local connection.
-  final PartnerRequest? request;
+  const _NewCustomerRequest({required this.request});
+  final PartnerRequest request;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final conn = ref.watch(connectionProvider);
     final riders = ref.watch(appProvider.select((s) => s.riders));
     final r = request;
-    final customer = r?.customer ?? conn.customerName;
-    final addressText = r?.address ?? (conn.address == null ? '' : '${conn.address!.line1}, ${conn.address!.area}');
-    final floor = r?.floor ?? conn.address?.floor ?? 0;
-    final left = (r?.respondBy ?? conn.respondBy!).difference(DateTime.now());
+    final customer = r.customer;
+    final addressText = r.address;
+    final floor = r.floor;
+    final left = r.respondBy.difference(DateTime.now());
     final floorText = floor == 0 ? 'Ground floor' : 'Floor $floor';
-    final premium = (r?.tier ?? conn.tier) == Tier.premium;
-    final planJars = r?.planJars ?? conn.planJars;
-    final amountHeld = r?.amountHeld ?? conn.amountHeld;
+    final premium = r.tier == Tier.premium;
+    final planJars = r.planJars;
+    final amountHeld = r.amountHeld;
 
     Future<void> accept() async {
       final rider = await showModalBottomSheet<String>(
@@ -914,14 +873,9 @@ class _NewCustomerRequest extends ConsumerWidget {
         )),
       );
       if (rider == null) return;
-      if (r != null) {
-        final memberId = riders.firstWhere((x) => x.name == rider).id;
-        final ok = await ref.read(appProvider.notifier).acceptCustomer(r.id, memberId ?? '');
-        if (ok && context.mounted) toast(context, '$customer added · first delivery tomorrow by ${rider.split(' ').first}');
-        return;
-      }
-      ref.read(connectionProvider.notifier).accept(rider);
-      if (context.mounted) toast(context, '$customer added · first delivery tomorrow by ${rider.split(' ').first}');
+      final memberId = riders.firstWhere((x) => x.name == rider).id;
+      final ok = await ref.read(appProvider.notifier).acceptCustomer(r.id, memberId ?? '');
+      if (ok && context.mounted) toast(context, '$customer added · first delivery tomorrow by ${rider.split(' ').first}');
     }
 
     Future<void> decline() async {
@@ -942,13 +896,8 @@ class _NewCustomerRequest extends ConsumerWidget {
         )),
       );
       if (reason == null) return;
-      if (r != null) {
-        final ok = await ref.read(appProvider.notifier).declineCustomer(r.id, reason);
-        if (ok && context.mounted) toast(context, 'Declined. The customer\'s payment hold is released.');
-        return;
-      }
-      ref.read(connectionProvider.notifier).decline(reason);
-      if (context.mounted) toast(context, 'Declined. The customer\'s payment hold is released.');
+      final ok = await ref.read(appProvider.notifier).declineCustomer(r.id, reason);
+      if (ok && context.mounted) toast(context, 'Declined. The customer\'s payment hold is released.');
     }
 
     return Container(
@@ -977,7 +926,7 @@ class _NewCustomerRequest extends ConsumerWidget {
         Wrap(spacing: 6, runSpacing: 6, children: [
           _chip(Icons.stairs_rounded, floorText),
           _chip(Icons.water_drop_rounded, '$planJars bottles · ${premium ? 'Premium' : 'Standard'}'),
-          _chip(Icons.near_me_rounded, 'Inside your service area'),
+          _chip(Icons.near_me_rounded, 'In your delivery area'),
           _chip(Icons.payments_rounded, '${rs(amountHeld)} paid (held)'),
         ]),
         const Gap(12),
@@ -1011,19 +960,15 @@ class _NewCustomerRequest extends ConsumerWidget {
 }
 
 class _StartingTomorrow extends ConsumerWidget {
-  const _StartingTomorrow({this.item});
-  /// Online: (customer, address, floor, rider, firstDelivery).
-  final (String, String, int, String, String)? item;
+  const _StartingTomorrow({required this.item});
+  /// (customer, address, floor, rider, firstDelivery).
+  final (String, String, int, String, String) item;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final conn = ref.watch(connectionProvider);
     final x = item;
-    final a = conn.address;
-    final who = x?.$1 ?? conn.customerName;
-    final when = x != null ? dayShort(DateTime.parse(x.$5)) : (conn.firstDelivery == null ? 'soon' : dayShort(conn.firstDelivery!));
-    final line = x != null
-        ? '${x.$2} · ${x.$3 == 0 ? 'Ground floor' : 'Floor ${x.$3}'} · rider ${x.$4}'
-        : '${a?.line1 ?? ''} · ${a == null ? '' : (a.floor == 0 ? 'Ground floor' : 'Floor ${a.floor}')} · rider ${conn.rider ?? ''}';
+    final who = x.$1;
+    final when = dayShort(DateTime.parse(x.$5));
+    final line = '${x.$2} · ${x.$3 == 0 ? 'Ground floor' : 'Floor ${x.$3}'} · rider ${x.$4}';
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(color: const Color(0xFF0E3A2C), borderRadius: BorderRadius.circular(16), border: Border.all(color: _green)),
@@ -1034,7 +979,7 @@ class _StartingTomorrow extends ConsumerWidget {
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('Starting $when: $who', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
             Text(line, style: const TextStyle(color: _soft, fontSize: 12.5)),
-            const Text('First visit: confirm the pin and landmark, then scan the customer\'s QR.', style: TextStyle(color: _soft, fontSize: 11.5)),
+            const Text('First visit: check the address and landmark, then ask for the customer\'s 4-digit code.', style: TextStyle(color: _soft, fontSize: 11.5)),
           ]),
         ),
       ]),

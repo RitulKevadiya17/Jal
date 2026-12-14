@@ -6,7 +6,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/theme.dart';
-import '../../data/api.dart';
 import '../../data/app_state.dart';
 
 /// Animated intro shown right after the native launch screen.
@@ -104,9 +103,6 @@ class _SplashScreenState extends ConsumerState<SplashScreen> with TickerProvider
   Widget build(BuildContext context) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: () {
-        if (!isOnline && widget.ready == null) _leave();
-      },
       child: Scaffold(
         backgroundColor: JalColors.navy,
         body: AnimatedBuilder(
@@ -129,7 +125,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen> with TickerProvider
             final word = _i(0.52, 0.86, Curves.easeOutCubic);
             final tag = _i(0.74, 0.95, Curves.easeOut);
             // 5) whole scene fades a little before leaving
-            final out = isOnline ? 0.0 : _i(0.94, 1.0);
+            final out = 0.0;
 
             return Opacity(
               opacity: 1 - out * 0.6,

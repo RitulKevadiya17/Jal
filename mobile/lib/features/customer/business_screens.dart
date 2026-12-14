@@ -6,7 +6,6 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../../data/models.dart';
 import '../../data/remote.dart';
-import '../../data/sample_data.dart';
 
 const _icons = <String, IconData>{
   'bolt': Icons.bolt_rounded,
@@ -27,8 +26,12 @@ const _icons = <String, IconData>{
   'dots': Icons.more_horiz_rounded,
 };
 
-(String, String, int) _cat(String name) =>
-    Sample.categories.firstWhere((c) => c.$1.toLowerCase() == name.toLowerCase(), orElse: () => Sample.categories.last);
+/// Icon key and colour for a category, from the server's category list.
+(String, String, int) _catOf(WidgetRef ref, String name) {
+  final cats = ref.watch(businessCategoriesProvider).valueOrNull ?? const [];
+  final c = cats.where((c) => c.$1.toLowerCase() == name.toLowerCase()).firstOrNull;
+  return c == null ? (name, 'dots', 0xFF475569) : (c.$1, c.$2, c.$3);
+}
 
 const _whatsGreen = Color(0xFF25D366);
 const _callGreen = Color(0xFF15803D);
@@ -55,7 +58,7 @@ class _BusinessDirectoryScreenState extends ConsumerState<BusinessDirectoryScree
   @override
   Widget build(BuildContext context) {
     final q = _q.text.trim().toLowerCase();
-    final allCats = ref.watch(businessCategoriesProvider).valueOrNull?.map((c) => (c.$1, c.$2, c.$3)).toList() ?? Sample.categories;
+    final allCats = ref.watch(businessCategoriesProvider).valueOrNull?.map((c) => (c.$1, c.$2, c.$3)).toList() ?? const <(String, String, int)>[];
     final cats = allCats.where((c) => q.isEmpty || c.$1.toLowerCase().contains(q)).toList();
     final shown = q.isEmpty && !_all ? cats.take(15).toList() : cats;
     final hits = q.isEmpty ? const <Business>[] : (ref.watch(businessListProvider('q:$q')).valueOrNull ?? const <Business>[]);
@@ -144,14 +147,14 @@ class _CategoryTile extends StatelessWidget {
 }
 
 /// Photo slot: tinted gradient with the category icon until real photos are uploaded.
-class _BizPhoto extends StatelessWidget {
+class _BizPhoto extends ConsumerWidget {
   const _BizPhoto({required this.category, this.width, this.height = 90, this.radius = 10});
   final String category;
   final double? width;
   final double height, radius;
   @override
-  Widget build(BuildContext context) {
-    final cat = _cat(category);
+  Widget build(BuildContext context, WidgetRef ref) {
+    final cat = _catOf(ref, category);
     final col = Color(cat.$3);
     return Container(
       width: width,

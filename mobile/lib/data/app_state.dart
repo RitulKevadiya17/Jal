@@ -5,7 +5,6 @@ import 'api.dart';
 import 'connection.dart';
 import 'models.dart';
 import 'rules.dart';
-import 'sample_data.dart';
 
 /// Whole-app state for Phase 1 (runs on sample data, no server).
 /// In Phase 6 each method here calls the API instead of changing memory;
@@ -14,7 +13,7 @@ class AppState {
   const AppState({
     this.role = AppRole.customer,
     this.phone = '',
-    this.name = 'Aarav Patel',
+    this.name = '',
     this.address,
     this.partnerId,
     this.tier = Tier.standard,
@@ -31,8 +30,8 @@ class AppState {
     this.giveSlots = const [],
     this.takeUsed = 0,
     this.inviters = const [],
-    this.pendingInvite = true,
-    this.businessListed = true,
+    this.pendingInvite = false,
+    this.businessListed = false,
     this.notif = const {'delivery': true, 'plan': true, 'referral': true, 'offers': false},
     this.jallinkBenefits = true,
     // partner side
@@ -40,10 +39,10 @@ class AppState {
     this.isOwner = true,
     this.stops = const [],
     this.riders = const [],
-    this.walletAvailable = 485000,
-    this.walletProcessing = 132000,
+    this.walletAvailable = 0,
+    this.walletProcessing = 0,
     this.ledger = const [],
-    // server-backed extras (offline: filled from Sample in build())
+    // filled from the server
     this.partnerInfo,
     this.planCatalog,
     this.serverUpcoming,
@@ -58,15 +57,16 @@ class AppState {
     this.partnerReferrals = const [],
     this.partnerRequests = const [],
     this.starting = const [],
-    this.memberName = 'Ramesh Patel',
-    this.memberCode = 'JLDP0123',
-    this.routeName = 'Route 12',
-    this.vehicle = 'Tata Ace',
-    this.vehicleNo = 'GJ-04 HJ 2210',
-    this.bank = 'HDFC Bank|5678|Ramesh Patel|HDFC0001234',
+    this.memberName = '',
+    this.memberCode = '',
+    this.routeName = '',
+    this.vehicle = '',
+    this.vehicleNo = '',
+    this.bank = '',
     this.businessName,
     this.loading = false,
     this.invites = const [],
+    this.monthBottles = 0,
     this.areas = const [],
     this.serviceArea,
   });
@@ -118,18 +118,19 @@ class AppState {
   final bool loading;
   /// Riders the owner added who haven't logged in yet: (inviteId, name, phone).
   final List<(String, String, String)> invites;
-  /// Partner delivery areas: (id, name, city, radiusKm).
-  final List<(String, String, String, double)> areas;
+  /// Bottles the partner delivered this month (for the level target).
+  final int monthBottles;
+  /// Partner delivery areas: (id, name, city, pincodes).
+  final List<(String, String, String, String)> areas;
   /// Partner's delivery area, e.g. 'Waghawadi Road · 3 km'.
   final String? serviceArea;
 
   Partner? get partner {
     if (partnerId == null) return null;
-    if (partnerInfo != null && partnerInfo!.id == partnerId) return partnerInfo;
-    return Sample.partners.where((p) => p.id == partnerId).firstOrNull ?? partnerInfo;
+    return partnerInfo;
   }
-  List<PlanOption> get plans => planCatalog?[tier] ?? Sample.plans[tier]!;
-  PlanOption get plan => plans[planIndex];
+  List<PlanOption> get plans => planCatalog?[tier] ?? const [];
+  PlanOption get plan => plans.isEmpty ? const PlanOption(id: '', jars: 0, validityDays: 0, price: 0) : plans[planIndex.clamp(0, plans.length - 1)];
   int get giveLeft => giveSlots.where((s) => s.status == 'open').length;
 
   AppState copyWith({
@@ -190,7 +191,8 @@ class AppState {
     String? businessName,
     bool? loading,
     List<(String, String, String)>? invites,
-    List<(String, String, String, double)>? areas,
+    int? monthBottles,
+    List<(String, String, String, String)>? areas,
     String? serviceArea,
   }) =>
       AppState(
@@ -247,6 +249,7 @@ class AppState {
         businessName: businessName ?? this.businessName,
         loading: loading ?? this.loading,
         invites: invites ?? this.invites,
+        monthBottles: monthBottles ?? this.monthBottles,
         areas: areas ?? this.areas,
         serviceArea: serviceArea ?? this.serviceArea,
       );
@@ -262,24 +265,7 @@ class AppController extends Notifier<AppState> {
   Rules get _rules => ref.read(rulesProvider);
 
   @override
-  AppState build() => AppState(
-        credits: Sample.credits,
-        creditAvailable: 12500,
-        giveSlots: Sample.giveSlots,
-        takeUsed: 7,
-        inviters: Sample.inviters,
-        stops: Sample.stops,
-        riders: Sample.riders,
-        ledger: Sample.ledger,
-        levelsReceived: Sample.levelsReceived,
-        pendingRequests: const [('demo', 'Hardik Vaghasiya', 3)],
-        todayCredited: Sample.todayCredited,
-        todayDeliveries: Sample.todayDeliveries,
-        allCustomers: Sample.allCustomers,
-        last7: Sample.last7Days,
-        withdrawals: Sample.withdrawals,
-        partnerReferrals: Sample.partnerReferrals,
-      );
+  AppState build() => const AppState();
 
   // =====================================================================
   // Server sync (online mode). Every call returns the full fresh state.
@@ -304,7 +290,7 @@ class AppController extends Notifier<AppState> {
   }
 
   Future<bool> refresh() async {
-    if (!isOnline || !_api.hasSession) return false;
+    if (!_api.hasSession) return false;
     final partner = _api.role == 'partner';
     if (partner && needsPartnerSetup) return true;
     return _call(() => _api.get(partner ? '/partner/me' : '/me'), partner: partner);
@@ -340,9 +326,9 @@ class AppController extends Notifier<AppState> {
     }
   }
 
-  /// Fleet owner adds a delivery area (centre from the map).
-  Future<bool> addArea(String name, String city, double lat, double lng, double radiusKm) =>
-      _call(() => _api.post('/partner/areas', {'name': name, 'city': city, 'lat': lat, 'lng': lng, 'radiusKm': radiusKm}), partner: true);
+  /// Fleet owner adds a delivery area: name, city and pincode(s).
+  Future<bool> addArea(String name, String city, String pincodes) =>
+      _call(() => _api.post('/partner/areas', {'name': name, 'city': city, 'pincodes': pincodes}), partner: true);
 
   Future<bool> removeArea(String id) => _call(() => _api.post('/partner/areas/$id/remove'), partner: true);
 
@@ -361,7 +347,7 @@ class AppController extends Notifier<AppState> {
   static Tier _tier(dynamic v) => v == 'premium' ? Tier.premium : Tier.standard;
   static Partner partnerFromJson(Map<String, dynamic> p) => Partner(
         id: '${p['id']}', name: '${p['name']}', initials: '${p['initials']}', rating: (p['rating'] as num).toDouble(),
-        ratingCount: p['ratingCount'] as int, km: (p['km'] as num).toDouble(), area: '${p['area']}', slots: '${p['slots']}',
+        ratingCount: p['ratingCount'] as int, km: (p['km'] as num?)?.toDouble() ?? 0, area: '${p['area']}', slots: '${p['slots']}',
         since: '${p['since']}', tag: p['tag'] as String?, phone: '${p['phone']}', acceptingNew: p['acceptingNew'] == true);
   static PlanOption planFromJson(Map<String, dynamic> p) =>
       PlanOption(id: '${p['id']}', jars: p['jars'] as int, validityDays: p['validityDays'] as int, price: p['price'] as int);
@@ -403,7 +389,8 @@ class AppController extends Notifier<AppState> {
     state = state.copyWith(
       phone: '${u['phone']}', name: (u['name'] as String?)?.isNotEmpty == true ? '${u['name']}' : 'JalLink user',
       address: a == null ? null : Address(label: '${a['label']}', line1: '${a['line1']}', area: '${a['area']}', floor: a['floor'] as int,
-          lat: (a['lat'] as num).toDouble(), lng: (a['lng'] as num).toDouble(), landmark: a['landmark'] as String?),
+          lat: (a['lat'] as num?)?.toDouble() ?? 0, lng: (a['lng'] as num?)?.toDouble() ?? 0, landmark: a['landmark'] as String?,
+          pincode: a['pincode'] as String?),
       partnerId: p == null ? null : '${p['id']}', clearPartner: p == null,
       partnerInfo: p == null ? null : partnerFromJson(p),
       tier: sub != null ? _tier(sub['tier']) : tier, planIndex: planIndex,
@@ -477,15 +464,13 @@ class AppController extends Notifier<AppState> {
       ],
       bank: bank == null ? '' : '${bank['name']}|${bank['last4']}|${bank['holder']}|${bank['ifsc']}',
       invites: [for (final x in ((j['invites'] as List?) ?? const [])) ('${x['id']}', '${x['name']}', '${x['phone']}')],
-      serviceArea: j['area'] == null ? null : '${j['area']['name']} · ${_km(j['area']['radiusKm'])} km',
-      areas: [for (final a in ((j['areas'] as List?) ?? const [])) ('${a['id']}', '${a['name']}', '${a['city'] ?? ''}', (a['radiusKm'] as num).toDouble())],
+      monthBottles: j['monthBottles'] as int? ?? 0,
+      serviceArea: [for (final a in ((j['areas'] as List?) ?? const [])) '${a['name']}'].join(', '),
+      areas: [for (final a in ((j['areas'] as List?) ?? const [])) ('${a['id']}', '${a['name']}', '${a['city'] ?? ''}', ((a['pincodes'] as List?) ?? const []).join(', '))],
     );
   }
 
-  static String _km(dynamic v) {
-    final n = (v as num).toDouble();
-    return n == n.roundToDouble() ? '${n.round()}' : n.toStringAsFixed(1);
-  }
+
 
   // =====================================================================
   // auth
@@ -494,7 +479,6 @@ class AppController extends Notifier<AppState> {
 
   Future<void> requestOtp(AppRole role, String phone) async {
     login(role, phone);
-    if (!isOnline) return;
     try {
       await _api.post('/auth/otp', {'phone': phone, 'role': role.name});
     } on ApiException catch (e) {
@@ -505,7 +489,6 @@ class AppController extends Notifier<AppState> {
   /// Online: checks the code with the server. Returns null on success, else the error text.
   /// [isNew] tells the caller whether to ask for the address.
   Future<(String?, bool)> verifyOtp(String code) async {
-    if (!isOnline) return (code == '1234' ? null : 'That code is not right. Check and try again.', true);
     try {
       final j = await _api.post('/auth/verify', {'phone': state.phone, 'code': code, 'role': state.role.name}) as Map<String, dynamic>;
       await _api.saveSession('${j['token']}', '${j['role']}');
@@ -520,7 +503,7 @@ class AppController extends Notifier<AppState> {
 
   /// App start: resume a saved session. Returns where to go, or null for login.
   Future<String?> resumeSession() async {
-    if (!isOnline || !await _api.loadSession()) return null;
+    if (!await _api.loadSession()) return null;
     final partner = _api.role == 'partner';
     state = state.copyWith(role: partner ? AppRole.partner : AppRole.customer);
     if (partner) {
@@ -540,67 +523,23 @@ class AppController extends Notifier<AppState> {
     return state.address == null ? '/setup' : '/c/home';
   }
 
-  /// Demo shortcut: a customer who already has a running plan.
-  void loadReturningCustomer() {
-    final plan = Sample.plans[Tier.standard]![2];
-    final now = DateTime.now();
-    state = state.copyWith(
-      address: Sample.homeAddress,
-      partnerId: 'p1',
-      tier: Tier.standard,
-      planIndex: 2,
-      subscription: Subscription(
-        partnerId: 'p1',
-        tier: Tier.standard,
-        plan: plan,
-        jarsUsed: 18,
-        startsOn: now.subtract(const Duration(days: 21)),
-        endsOn: now.add(const Duration(days: 24)),
-        pricePaid: plan.price,
-      ),
-      schedule: const Schedule(frequency: Frequency.alternate, weekdays: {}, jarsPerDelivery: 1, slot: '9–11 AM'),
-      referrer: Sample.inviters.first,
-      mode: SaveMode.instant,
-    );
-  }
-
   void logout() {
-    if (isOnline) {
-      _api.clearSession();
-      ref.read(connectionProvider.notifier).clear();
-    }
-    // Offline demo keeps the partner request alive across logout so you can switch roles.
+    _api.clearSession();
+    needsPartnerSetup = false;
+    ref.read(connectionProvider.notifier).clear();
     state = build();
   }
 
-  /// Bring back a customer's saved state (offline demo stand-in for the server).
-  void restore(AppState s) => state = s;
-
   /// Partner declined or the customer cancelled before acceptance: start again with another partner.
   Future<void> dropPendingPlan() async {
-    if (isOnline) {
-      await _call(() => _api.post('/me/connection/clear'));
-      return;
-    }
-    state = state.copyWith(clearSubscription: true, clearPartner: true);
+    await _call(() => _api.post('/me/connection/clear'));
   }
 
-  Future<bool> saveAddress(Address a, {String? name}) async {
-    if (isOnline) {
-      return _call(() => _api.post('/me/address', {
-            'name': name, 'line1': a.line1, 'area': a.area, 'landmark': a.landmark, 'floor': a.floor, 'lat': a.lat, 'lng': a.lng,
-            'line2': a.area.split(',').first.trim(), if (a.city != null && a.city!.isNotEmpty) 'city': a.city, if (a.pincode != null) 'pincode': a.pincode,
-          }));
-    }
-    state = state.copyWith(address: a, tier: _rules.tierForFloor(a.floor), name: name);
-    return true;
-  }
+  Future<bool> saveAddress(Address a, {String? name}) => _call(() => _api.post('/me/address', {
+        'name': name, 'line1': a.line1, 'line2': a.area, 'city': a.city, 'pincode': a.pincode, 'landmark': a.landmark, 'floor': a.floor,
+      }));
 
-  Future<bool> saveProfile({String? name, String? email}) async {
-    if (isOnline) return _call(() => _api.put('/me/profile', {'name': name, 'email': email}));
-    state = state.copyWith(name: name);
-    return true;
-  }
+  Future<bool> saveProfile({String? name, String? email}) => _call(() => _api.put('/me/profile', {'name': name, 'email': email}));
 
   // =====================================================================
   // buying
@@ -621,74 +560,27 @@ class AppController extends Notifier<AppState> {
         creditAvailable: state.creditAvailable,
       );
 
-  /// Pay for the chosen plan. Online: the server holds the payment and sends the request to the partner.
-  Future<bool> buyPlan() async {
-    if (isOnline) {
-      return _call(() => _api.post('/orders', {
-            'partnerId': state.partnerId, 'planId': state.plan.id, 'tier': state.tier.name,
-            'mode': state.mode == SaveMode.referral ? 'referral' : 'instant', 'useCredit': state.useCredit,
-            'idempotencyKey': '${DateTime.now().microsecondsSinceEpoch}',
-          }));
-    }
-    completePlanPurchase();
-    return true;
-  }
-
-  /// Offline demo version of a purchase.
-  void completePlanPurchase() {
-    final bill = currentBill();
-    final now = DateTime.now();
-    final plan = state.plan;
-    final existing = state.subscription;
-    state = state.copyWith(
-      partnerId: state.partnerId ?? 'p1',
-      subscription: Subscription(
-        partnerId: state.partnerId ?? 'p1',
-        tier: state.tier,
-        plan: plan,
-        jarsUsed: 0,
-        startsOn: existing?.endsOn ?? now,
-        endsOn: (existing?.endsOn ?? now).add(Duration(days: plan.validityDays)),
-        pricePaid: bill.total,
-      ),
-      creditAvailable: state.creditAvailable - bill.creditUsed,
-      takeUsed: bill.mode == SaveMode.referral ? state.takeUsed + 1 : state.takeUsed,
-      credits: bill.creditUsed > 0
-          ? [CreditEntry(title: 'Used on ${plan.jars}-bottle plan', detail: 'Today', amount: -bill.creditUsed), ...state.credits]
-          : state.credits,
-    );
-  }
+  /// Pay for the chosen plan (simulated payment). The server holds it and sends the request to the partner.
+  Future<bool> buyPlan() => _call(() => _api.post('/orders', {
+        'partnerId': state.partnerId, 'planId': state.plan.id, 'tier': state.tier.name,
+        'mode': state.mode == SaveMode.referral ? 'referral' : 'instant', 'useCredit': state.useCredit,
+        'idempotencyKey': '${DateTime.now().microsecondsSinceEpoch}',
+      }));
 
   Future<void> cancelRequest() async {
-    if (isOnline) {
-      await _call(() => _api.post('/me/connection/cancel'));
-      return;
-    }
-    ref.read(connectionProvider.notifier).cancel();
+    await _call(() => _api.post('/me/connection/cancel'));
   }
 
   // =====================================================================
   // schedule
   // =====================================================================
-  Future<bool> saveSchedule(Schedule s) async {
-    if (isOnline) {
-      return _call(() => _api.put('/me/schedule', {
-            'frequency': s.frequency.name, 'weekdays': s.weekdays.toList()..sort(), 'jarsPerDelivery': s.jarsPerDelivery, 'slot': s.slot,
-          }));
-    }
-    state = state.copyWith(schedule: s);
-    return true;
-  }
+  Future<bool> saveSchedule(Schedule s) => _call(() => _api.put('/me/schedule', {
+        'frequency': s.frequency.name, 'weekdays': s.weekdays.toList()..sort(), 'jarsPerDelivery': s.jarsPerDelivery, 'slot': s.slot,
+      }));
 
   Future<void> toggleSkip(DateTime d) async {
     final day = dateOf(d);
-    if (isOnline) {
-      await _call(() => _api.post('/me/skip', {'date': '${day.year}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}'}));
-      return;
-    }
-    final next = {...state.skipped};
-    if (!next.remove(day)) next.add(day);
-    state = state.copyWith(skipped: next);
+    await _call(() => _api.post('/me/skip', {'date': '${day.year}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}'}));
   }
 
   bool canChange(DateTime d) {
@@ -701,57 +593,25 @@ class AppController extends Notifier<AppState> {
     return true;
   }
 
-  /// Delivery days in the next [days] days, following the schedule.
+  /// Delivery days in the next [days] days (from the server).
   List<DateTime> upcomingDeliveryDays({int days = 14}) {
     final today = dateOf(DateTime.now());
-    if (state.serverUpcoming != null) {
-      return state.serverUpcoming!.where((d) => d.isAfter(today) && d.isBefore(today.add(Duration(days: days + 1)))).toList();
-    }
-    final s = state.schedule;
-    final start = today.add(const Duration(days: 1));
-    final out = <DateTime>[];
-    for (var i = 0; i < days; i++) {
-      final d = start.add(Duration(days: i));
-      final ok = switch (s?.frequency ?? Frequency.alternate) {
-        Frequency.daily => true,
-        Frequency.alternate => i.isEven,
-        Frequency.weekdays => (s?.weekdays ?? {}).contains(d.weekday),
-      };
-      if (ok) out.add(d);
-    }
-    return out;
+    return (state.serverUpcoming ?? const <DateTime>[]).where((d) => d.isAfter(today) && d.isBefore(today.add(Duration(days: days + 1)))).toList();
   }
 
-  DateTime? nextDelivery() {
-    if (isOnline) return state.serverNext;
-    for (final d in upcomingDeliveryDays()) {
-      if (!state.skipped.contains(d)) return d;
-    }
-    return null;
-  }
+  DateTime? nextDelivery() => state.serverNext;
 
   Future<void> pause(int days) async {
-    if (isOnline) {
-      await _call(() => _api.post('/me/pause', {'days': days}));
-      return;
-    }
-    final sub = state.subscription;
-    if (sub == null) return;
-    state = state.copyWith(subscription: sub.copyWith(endsOn: sub.endsOn.add(Duration(days: days))));
+    await _call(() => _api.post('/me/pause', {'days': days}));
   }
 
   Future<void> cancelPlan() async {
-    if (isOnline) {
-      await _call(() => _api.post('/me/cancel-plan', {'reason': 'customer'}));
-      return;
-    }
-    state = state.copyWith(clearSubscription: true);
+    await _call(() => _api.post('/me/cancel-plan', {'reason': 'customer'}));
   }
 
   void changePlanNextRecharge(int planIndex, Tier tier) => state = state.copyWith(planIndex: planIndex, tier: tier);
 
   Future<String?> reportIssue(List<String> reasons, String note) async {
-    if (!isOnline) return 'TK-10231';
     try {
       final j = await _api.post('/me/issue', {'reasons': reasons, 'note': note}) as Map<String, dynamic>;
       return '${j['ticketNo']}';
@@ -764,37 +624,14 @@ class AppController extends Notifier<AppState> {
   // =====================================================================
   // referrals
   // =====================================================================
-  Future<bool> sendInvite(String name, {String? phone, String channel = 'WhatsApp'}) async {
-    if (isOnline) {
-      return _call(() => _api.post('/levels/give', {'phone': phone ?? '', 'name': name, 'channel': channel}));
-    }
-    final slots = [...state.giveSlots];
-    final i = slots.indexWhere((s) => s.status == 'open');
-    if (i < 0) return false;
-    slots[i] = SlotUse(name: name, initials: _initials(name), detail: dateFull(DateTime.now()), status: 'waiting', earned: 0);
-    state = state.copyWith(giveSlots: slots);
-    return true;
-  }
-
-  void cancelInvite(int index) {
-    final slots = [...state.giveSlots];
-    slots[index] = const SlotUse(name: 'Open slot', initials: '+', detail: 'Available to Give', status: 'open', earned: 0);
-    state = state.copyWith(giveSlots: slots);
-  }
+  Future<bool> sendInvite(String name, {String? phone, String channel = 'WhatsApp'}) =>
+      _call(() => _api.post('/levels/give', {'phone': phone ?? '', 'name': name, 'channel': channel}));
 
   /// Accept the first pending level request.
   Future<bool> acceptInvite() async {
     final req = state.pendingRequests.firstOrNull;
     if (req == null) return false;
-    if (isOnline) return _call(() => _api.post('/levels/${req.$1}/accept'));
-    state = state.copyWith(
-      pendingInvite: false,
-      pendingRequests: state.pendingRequests.skip(1).toList(),
-      takeUsed: state.takeUsed < 10 ? state.takeUsed + 1 : state.takeUsed,
-      levelsReceived: [...state.levelsReceived, (req.$2, 'Level ${req.$3}', 'Today', 3700)],
-      inviters: [...state.inviters, Inviter(name: req.$2, initials: _initials(req.$2), code: '', linkedOn: 'today')],
-    );
-    return true;
+    return _call(() => _api.post('/levels/${req.$1}/accept'));
   }
 
   /// "Save for later": keep the request, close the screen.
@@ -803,9 +640,7 @@ class AppController extends Notifier<AppState> {
   Future<bool> declineInvite() async {
     final req = state.pendingRequests.firstOrNull;
     if (req == null) return false;
-    if (isOnline) return _call(() => _api.post('/levels/${req.$1}/decline'));
-    state = state.copyWith(pendingInvite: false, pendingRequests: state.pendingRequests.skip(1).toList());
-    return true;
+    return _call(() => _api.post('/levels/${req.$1}/decline'));
   }
 
   // =====================================================================
@@ -815,16 +650,14 @@ class AppController extends Notifier<AppState> {
 
   Future<void> setBusinessListed(bool v) async {
     state = state.copyWith(businessListed: v);
-    if (isOnline) await saveBusiness(listed: v);
+    await saveBusiness(listed: v);
   }
 
-  Future<bool> saveBusiness({String? name, String? category, String? phone, String? description, bool? listed}) async {
-    if (!isOnline) return true;
-    return _call(() => _api.put('/me/business', {
-          'name': name ?? state.businessName ?? 'Patel Kirana Store', 'category': category ?? 'Grocery & daily needs',
-          'phone': phone, 'description': description, 'listed': listed ?? state.businessListed,
-        }));
-  }
+  Future<bool> saveBusiness({String? name, String? category, String? phone, String? description, bool? listed}) =>
+      _call(() => _api.put('/me/business', {
+            'name': name ?? state.businessName ?? state.name, 'category': category,
+            'phone': phone, 'description': description, 'listed': listed ?? state.businessListed,
+          }));
 
   void setJallinkBenefits(bool v) => state = state.copyWith(jallinkBenefits: v, mode: v ? state.mode : SaveMode.instant);
 
@@ -832,33 +665,13 @@ class AppController extends Notifier<AppState> {
   // partner
   // =====================================================================
   Future<void> toggleDuty() async {
-    if (isOnline) {
-      await _call(() => _api.post('/partner/duty', {'on': !state.onDuty}), partner: true);
-      return;
-    }
-    state = state.copyWith(onDuty: !state.onDuty);
+    await _call(() => _api.post('/partner/duty', {'on': !state.onDuty}), partner: true);
   }
-
-  void setOwner(bool v) => state = state.copyWith(isOwner: v);
 
   Future<bool> markDelivered(int stopNo, {String? code}) async {
     final stop = state.stops.firstWhere((s) => s.no == stopNo);
-    if (isOnline && stop.id != null) {
-      return _call(() => _api.post('/partner/deliveries/${stop.id}/deliver', {if (code != null) 'code': code}), partner: true);
-    }
-    final now = DateTime.now();
-    final stops = [
-      for (final s in state.stops)
-        if (s.no == stopNo)
-          s.copyWith(status: StopStatus.processing, time: '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}')
-        else
-          s
-    ];
-    state = state.copyWith(
-      stops: stops,
-      walletProcessing: state.walletProcessing + stop.cans * _rules.payPerCan(stop.tier),
-    );
-    return true;
+    if (stop.id == null) return false;
+    return _call(() => _api.post('/partner/deliveries/${stop.id}/deliver', {if (code != null) 'code': code}), partner: true);
   }
 
   Future<bool> acceptCustomer(String requestId, String memberId) =>
@@ -868,33 +681,11 @@ class AppController extends Notifier<AppState> {
       _call(() => _api.post('/partner/requests/$requestId/decline', {'reason': reason}), partner: true);
 
   Future<void> moveToRider(int cans, String toName, {List<String> deliveryIds = const []}) async {
-    if (isOnline) {
-      final r = state.riders.where((x) => x.name == toName).firstOrNull;
-      if (r?.id != null) await _call(() => _api.post('/partner/assign', {'memberId': r!.id, 'deliveryIds': deliveryIds}), partner: true);
-      return;
-    }
-    final riders = [
-      for (final r in state.riders)
-        if (r.name == toName)
-          Rider(name: r.name, initials: r.initials, route: r.route, vehicle: r.vehicle, assigned: r.assigned + cans, delivered: r.delivered, isYou: r.isYou)
-        else if (r.name == 'Mohan A.')
-          Rider(name: r.name, initials: r.initials, route: r.route, vehicle: r.vehicle, assigned: r.assigned - cans, delivered: r.delivered, isYou: r.isYou)
-        else
-          r
-    ];
-    state = state.copyWith(riders: riders);
+    final r = state.riders.where((x) => x.name == toName).firstOrNull;
+    if (r?.id != null) await _call(() => _api.post('/partner/assign', {'memberId': r!.id, 'deliveryIds': deliveryIds}), partner: true);
   }
 
-  Future<bool> withdraw(int amount) async {
-    if (isOnline) return _call(() => _api.post('/partner/withdraw', {'amount': amount}), partner: true);
-    if (amount < _rules.withdrawMin || amount > state.walletAvailable) return false;
-    state = state.copyWith(
-      walletAvailable: state.walletAvailable - amount,
-      ledger: [LedgerEntry(title: 'Withdrawal to HDFC ••5678', detail: 'Today · processing', amount: -amount, kind: 'withdrawal'), ...state.ledger],
-      withdrawals: [(amount, 'Today', 'Processing'), ...state.withdrawals],
-    );
-    return true;
-  }
+  Future<bool> withdraw(int amount) => _call(() => _api.post('/partner/withdraw', {'amount': amount}), partner: true);
 
   static String _initials(String n) {
     final parts = n.trim().split(RegExp(r'\s+'));

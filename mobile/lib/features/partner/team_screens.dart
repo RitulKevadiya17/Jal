@@ -6,7 +6,6 @@ import '../../core/widgets.dart';
 import '../../data/api.dart';
 import '../../data/app_state.dart';
 import '../../data/models.dart';
-import '../../data/sample_data.dart';
 
 /// BEHIND when delivered is at least `behind_threshold_pct` below the expected pace.
 /// Expected pace here: share of the morning round that should be done by now (sample: 70%).
@@ -29,19 +28,14 @@ class _MyTeamScreenState extends ConsumerState<MyTeamScreen> {
   late int _tab = widget.initialTab;
 
   // Assign tab
-  static const _demoCustomers = [('Hetal Shah', 'B-12, Vidyanagar', 2, ''), ('Jignesh Rao', 'C-5, Vidyanagar', 1, ''), ('Pooja Desai', 'A-9, Kalanala', 3, ''), ('Kirit Joshi', 'D-2, Kalanala', 2, '')];
-  late final Set<int> _picked = isOnline ? {} : {0, 1, 2};
+  late final Set<int> _picked = {};
   String? _to;
 
   /// Today's pending stops on my route: (name, address, bottles, deliveryId).
-  List<(String, String, int, String)> _customersOf(AppState s) => isOnline
-      ? [for (final x in s.stops.where((x) => x.status == StopStatus.pending)) (x.customer, x.address, x.cans, x.id ?? '')]
-      : _demoCustomers;
+  List<(String, String, int, String)> _customersOf(AppState s) => [for (final x in s.stops.where((x) => x.status == StopStatus.pending)) (x.customer, x.address, x.cans, x.id ?? '')];
 
   /// Team members: (name, detail, status).
-  List<(String, String, String)> _membersOf(AppState s) => isOnline
-      ? [for (final r in s.riders.where((r) => !r.isYou)) (r.name, '${r.route} · ${r.vehicle}', r.onDuty ? 'Online' : 'Offline')]
-      : Sample.teamMembers;
+  List<(String, String, String)> _membersOf(AppState s) => [for (final r in s.riders.where((r) => !r.isYou)) (r.name, '${r.route} · ${r.vehicle}', r.onDuty ? 'Online' : 'Offline')];
 
   @override
   Widget build(BuildContext context) {
@@ -67,7 +61,7 @@ class _MyTeamScreenState extends ConsumerState<MyTeamScreen> {
                       toast(context, '$n customers ($cans bottles) assigned to ${to.split(' ').first}');
                       setState(() {
                         _tab = 0;
-                        if (isOnline) _picked.clear();
+                        _picked.clear();
                       });
                     }),
           icon: const Icon(Icons.group_add_rounded),
@@ -143,7 +137,7 @@ class _MyTeamScreenState extends ConsumerState<MyTeamScreen> {
             onTap: () => toast(context, '${m.$1} · ${m.$2}'),
           ),
       ]),
-      if (isOnline && s.isOwner) ...[
+      if (s.isOwner) ...[
         const Gap(10),
         OutlinedButton.icon(onPressed: () => _addRider(context), icon: const Icon(Icons.person_add_alt_1_rounded), label: const Text('Add a rider')),
         if (s.invites.isNotEmpty) ...[

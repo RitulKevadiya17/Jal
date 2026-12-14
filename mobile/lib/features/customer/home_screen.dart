@@ -5,7 +5,6 @@ import 'package:go_router/go_router.dart';
 import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
-import '../../data/api.dart';
 import '../../data/app_state.dart';
 import '../../data/connection.dart';
 import '../../data/models.dart';
@@ -900,9 +899,7 @@ class _WaitingCard extends ConsumerWidget {
           ),
         ]),
         const Gap(8),
-        Hint(isOnline
-            ? '${ref.watch(appProvider.select((s) => s.partner?.name)) ?? 'Your delivery partner'} gets this request on their phone right away. This screen updates when they answer (pull down to refresh).'
-            : 'Demo: Account › Logout › "I deliver water" › Use demo code. Ramesh sees your request on Today and can accept it. Then log back in with the same number.'),
+        Hint('${ref.watch(appProvider.select((s) => s.partner?.name)) ?? 'Your delivery partner'} gets this request on their phone right away. This screen updates when they answer (pull down to refresh).'),
       ]),
     );
   }
