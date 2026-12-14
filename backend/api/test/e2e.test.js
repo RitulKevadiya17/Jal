@@ -1,63 +1,88 @@
-const B='http://127.0.0.1:8099';
-async function call(m,p,body,tok){const r=await fetch(B+p,{method:m,headers:{'content-type':'application/json',...(tok?{authorization:'Bearer '+tok}:{})},body:body?JSON.stringify(body):undefined});const j=await r.json();if(r.status>=400){throw new Error(`${m} ${p} -> ${r.status} ${JSON.stringify(j)}`)}return j}
-const ok=(c,m)=>{if(!c)throw new Error('ASSERT '+m);console.log('  ✓',m)};
-(async()=>{
- console.log('health',await call('GET','/health'));
- // existing customer
- await call('POST','/auth/otp',{phone:'9876500001'});
- let bad; try{await call('POST','/auth/verify',{phone:'9876500001',code:'1111'})}catch(e){bad=e.message} ok(/wrong_code/.test(bad),'wrong OTP rejected');
- const a=await call('POST','/auth/verify',{phone:'9876500001',code:'1234',role:'customer'}); ok(!a.isNew,'Aarav is returning');
- let me=await call('GET','/me',null,a.token);
- ok(me.subscription.jarsUsed===18 && me.subscription.plan.jars===27,'Aarav plan 18/27');
- ok(me.credit.available===12500 && me.credit.received===38000 && me.credit.used===25500,'credit 125/380/255');
- ok(me.referral.given.length===2 && me.referral.takeUsed===7 && me.referral.pending.length===1,'levels 2/3, 7/10, 1 pending');
- ok(me.partner.name==='Ramesh Patel' && me.schedule && me.nextDelivery,'partner + schedule + next delivery '+me.nextDelivery);
- // accept Hardik's level
- me=await call('POST',`/levels/${me.referral.pending[0].id}/accept`,{},a.token); ok(me.referral.takeUsed===8 && me.credit.available>12500,'accepted level -> 8/10, credit up');
- me=await call('POST','/levels/give',{phone:'9898989898',name:'Pooja Desai',channel:'WhatsApp'},a.token); ok(me.referral.given.length===3,'gave level 3');
- // skip tomorrow
- const tmr=me.upcoming.find(d=>d>new Date(Date.now()+5.5*36e5).toISOString().slice(0,10));
- try{me=await call('POST','/me/skip',{date:tmr},a.token); ok(me.skipped.includes(tmr),'skipped '+tmr);}catch(e){console.log('  (skip after cutoff)',e.message)}
- const biz=await call('GET','/business?category=1',null,a.token); ok(biz.length===5,'5 electricians');
- const bd=await call('GET','/business/'+biz[0].id,null,a.token); ok(bd.hours.length===2,'business detail');
- // NEW customer full flow
- const n=await call('POST','/auth/verify',{phone:'9123456780',code:'1234',role:'customer'}); ok(n.isNew,'new customer');
- me=await call('POST','/me/address',{name:'Test User',line1:'Flat 7, Om Residency',area:'Waghawadi Road, Bhavnagar 364002',lat:21.7598,lng:72.1495,floor:1},n.token); ok(me.address && me.tier==='standard','address saved');
- const far=await call('GET','/partners?lat=21.71&lng=71.96',null,n.token); ok(!far.served,'Sihor not served');
- const list=await call('GET','/partners',null,n.token); ok(list.served && list.partners.length===4,'4 partners cover pin');
- ok(list.partners[list.partners.length-1].acceptingNew===false,'full partner last');
- const ramesh=list.partners.find(p=>p.name==='Ramesh Patel');
- const pd=await call('GET','/partners/'+ramesh.id,null,n.token); const plan27=pd.plans.standard[2]; ok(plan27.price===74900,'plan price 749');
- const q=await call('POST','/checkout/quote',{partnerId:ramesh.id,planId:plan27.id,tier:'standard',mode:'instant',useCredit:true},n.token); ok(q.total===74900-3700,'quote 749-37 = '+q.total/100);
- me=await call('POST','/orders',{partnerId:ramesh.id,planId:plan27.id,tier:'standard',mode:'instant',useCredit:true},n.token);
- ok(me.connection.status==='requested' && me.subscription.status==='pending_payment','request sent, payment held '+me.connection.amountHeld/100);
- me=await call('PUT','/me/schedule',{frequency:'alternate',jarsPerDelivery:1,slot:'7–9 AM'},n.token); ok(me.schedule.frequency==='alternate','schedule set while waiting');
- // partner accepts
- const pr=await call('POST','/auth/verify',{phone:'9876543210',code:'1234',role:'partner'});
- let ps=await call('GET','/partner/me',null,pr.token);
- ok(ps.isOwner && ps.stops.length>=6,'owner sees today stops '+ps.stops.length);
- ok(ps.requests.length===1 && ps.requests[0].customer==='Test User','new request visible');
- ok(ps.wallet.available===485000 && ps.wallet.processing===132000,'wallet 4850 / 1320');
- const suresh=ps.riders.find(r=>r.name==='Suresh Patil');
- ps=await call('POST',`/partner/requests/${ps.requests[0].id}/accept`,{memberId:suresh.id},pr.token); ok(ps.requests.length===0 && ps.starting.length===1,'accepted -> starting tomorrow');
- me=await call('GET','/me',null,n.token); ok(me.connection.status==='accepted' && me.subscription.status==='active' && me.connection.rider==='Suresh Patil','customer sees accepted by Suresh');
- // deliver a stop
- const stop=ps.stops.find(s=>s.status==='pending');
- const before=ps.wallet.processing;
- ps=await call('POST',`/partner/deliveries/${stop.id}/deliver`,{},pr.token);
- ok(ps.stops.find(s=>s.id===stop.id).status==='processing' && ps.wallet.processing>before,'delivered -> processing +'+(ps.wallet.processing-before)/100);
- ps=await call('POST','/partner/withdraw',{amount:100000},pr.token); ok(ps.wallet.available===385000,'withdraw 1000 -> 3850');
- ps=await call('POST','/partner/duty',{on:false},pr.token); ok(ps.member.onDuty===false,'off duty');
- // rider view
- const rd=await call('POST','/auth/verify',{phone:'9876543211',code:'1234',role:'partner'}); const rs=await call('GET','/partner/me',null,rd.token);
- ok(!rs.isOwner && rs.stops.every(s=>true) ,'rider sees own route stops '+rs.stops.length);
- // decline path
- const n2=await call('POST','/auth/verify',{phone:'9000000002',code:'1234',role:'customer'});
- await call('POST','/me/address',{line1:'House 3',area:'Kalanala, Bhavnagar 364001',lat:21.761,lng:72.144,floor:3},n2.token);
- let me2=await call('POST','/orders',{partnerId:ramesh.id,planId:pd.plans.premium[0].id,tier:'premium',mode:'instant',useCredit:false},n2.token);
- ps=await call('GET','/partner/me',null,pr.token);
- ps=await call('POST',`/partner/requests/${ps.requests[0].id}/decline`,{reason:'Capacity full'},pr.token);
- me2=await call('GET','/me',null,n2.token); ok(me2.connection.status==='declined' && !me2.subscription,'declined -> hold released, no plan');
- const unk=await call('POST','/auth/verify',{phone:'9000000099',code:'1234',role:'partner'}); ok(unk.memberRole==='rider','unknown partner number joins as rider');
- console.log('\nALL GOOD');
-})().catch(e=>{console.error('FAIL',e.message);process.exit(1)});
+// End-to-end test from an EMPTY database (after 006_clean_start):
+// customer finds nobody -> waitlist -> partner signs up -> customer is told -> connects -> partner accepts with a rider
+// -> rider delivers with the customer's code -> earnings in processing.
+// Run: DATABASE_URL=... PORT=8099 node src/server.js &  then  DATABASE_URL=... node test/e2e.test.js
+const { Pool } = require('../src/pg');
+const B = process.env.API || 'http://127.0.0.1:8099';
+const db = new Pool(process.env.DATABASE_URL, 1);
+async function call(m, p, body, tok) {
+  const r = await fetch(B + p, { method: m, headers: { 'content-type': 'application/json', ...(tok ? { authorization: 'Bearer ' + tok } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json();
+  if (r.status >= 400) { const e = new Error(`${m} ${p} -> ${r.status} ${JSON.stringify(j)}`); e.status = r.status; e.body = j; throw e; }
+  return j;
+}
+const ok = (c, m) => { if (!c) throw new Error('ASSERT ' + m); console.log('  ✓', m); };
+const login = async (phone, role) => { await call('POST', '/auth/otp', { phone, role }); return call('POST', '/auth/verify', { phone, code: '1234', role }); };
+const HOME = { lat: 21.7598, lng: 72.1495 };            // customer's building
+const DEPOT = { lat: 21.7620, lng: 72.1460 };           // partner's area centre (~450 m away)
+
+(async () => {
+  const counts = await db.one(`SELECT (SELECT count(*) FROM users)::int u, (SELECT count(*) FROM partners)::int p, (SELECT count(*) FROM plan_catalog)::int pl, (SELECT count(*) FROM business_categories)::int bc`);
+  ok(counts.u === 0 && counts.p === 0, 'database starts empty (no demo users/partners)');
+  ok(counts.pl === 3 && counts.bc > 0, 'settings kept: 3 plans, business categories');
+
+  // 1. New customer: nobody delivers here yet
+  const c = await login('9000000001', 'customer'); ok(c.isNew, 'new customer');
+  let me = await call('POST', '/me/address', { name: 'Riya Shah', line1: 'Flat 7, Om Residency', area: 'Waghawadi Road, Bhavnagar 364002', ...HOME, floor: 1 }, c.token);
+  ok(me.address && me.user.name === 'Riya Shah', 'address + name saved');
+  let list = await call('GET', '/partners', null, c.token); ok(!list.served && list.partners.length === 0, 'no partner serves this area yet');
+  await call('POST', '/waitlist', {}, c.token); ok(true, 'customer joined waitlist');
+
+  // 2. New delivery partner signs up
+  const o = await login('9000000101', 'partner'); ok(o.needsSetup && o.isNew, 'new partner must set up business');
+  let err; try { await call('GET', '/partner/me', null, o.token); } catch (e) { err = e; } ok(err && err.status === 409, 'partner screens blocked until setup');
+  const setup = await call('GET', '/partner/setup', null, o.token); ok(setup.plans.length === 3, 'setup form gets plans + suggested prices');
+  const reg = await call('POST', '/partner/register', {
+    name: 'Mahesh Bhatt', businessName: 'Mahesh Water Supply', areaName: 'Waghawadi Road', ...DEPOT, radiusKm: 3,
+    prices: { standard: { 11: 320, 18: 500, 27: 730 }, premium: { 11: 370, 18: 580, 27: 850 } },
+    slots: ['07:00-09:00', '17:00-19:00'], vehicleModel: 'Tata Ace', vehicleNo: 'GJ04 AB 1234', waterSource: 'Own RO plant',
+    bank: { holder: 'Mahesh Bhatt', name: 'SBI', accountLast4: '4321', ifsc: 'SBIN0001234' },
+  }, o.token);
+  const ot = reg.token; let ps = reg.state;
+  ok(ps.isOwner && ps.partner.name === 'Mahesh Water Supply' && ps.riders.length === 1, 'partner registered, owner on Route 1');
+  ok(ps.area && ps.area.radiusKm === 3, 'service area 3 km saved');
+  try { await call('POST', '/partner/register', { name: 'X', ...DEPOT }, ot); err = null; } catch (e) { err = e; } ok(err, 'cannot register twice');
+
+  me = await call('GET', '/me', null, c.token); ok(me.unread >= 1, 'waitlisted customer notified');
+  const notes = await call('GET', '/notifications', null, c.token); ok(notes.some((n) => /now serves your area/.test(n.title)), 'notification: partner now serves your area');
+
+  // 3. Owner adds a rider; rider logs in with that number
+  ps = await call('POST', '/partner/riders', { name: 'Vijay Rathod', phone: '9000000102', vehicleNo: 'GJ04 CD 5678' }, ot);
+  ok(ps.invites.length === 1 && ps.invites[0].name === 'Vijay Rathod', 'rider invited');
+  const r = await login('9000000102', 'partner'); ok(!r.needsSetup && r.memberRole === 'rider', 'rider joins team on first login');
+  ps = await call('GET', '/partner/me', null, ot); ok(ps.riders.length === 2 && ps.invites.length === 0, 'owner sees 2 team members');
+  const vijay = ps.riders.find((x) => x.name === 'Vijay Rathod'); ok(vijay && vijay.route === 'Route 2', 'rider got Route 2');
+
+  // 4. Customer finds the partner and buys a plan (demo payment)
+  list = await call('GET', '/partners', null, c.token); ok(list.served && list.partners.length === 1 && list.partners[0].name === 'Mahesh Water Supply', 'customer now finds Mahesh');
+  ok(list.partners[0].km < 1, 'distance shown ' + list.partners[0].km + ' km');
+  const far = await call('GET', '/partners?lat=21.71&lng=71.96', null, c.token); ok(!far.served, 'far away (Sihor) still not served');
+  const pd = await call('GET', '/partners/' + list.partners[0].id, null, c.token);
+  const plan = pd.plans.standard.find((x) => x.jars === 18); ok(plan.price === 50000, 'partner price used: 18 bottles ₹500');
+  me = await call('POST', '/orders', { partnerId: list.partners[0].id, planId: plan.id, tier: 'standard', mode: 'instant', useCredit: false }, c.token);
+  ok(me.connection.status === 'requested', 'request sent, payment held ₹' + me.connection.amountHeld / 100);
+  me = await call('PUT', '/me/schedule', { frequency: 'daily', jarsPerDelivery: 1, slot: '7–9 AM' }, c.token); ok(me.schedule.frequency === 'daily', 'schedule set');
+
+  // 5. Owner accepts and assigns the rider
+  ps = await call('GET', '/partner/me', null, ot); ok(ps.requests.length === 1 && ps.requests[0].customer === 'Riya Shah', 'owner sees request from Riya');
+  ps = await call('POST', `/partner/requests/${ps.requests[0].id}/accept`, { memberId: vijay.id }, ot); ok(ps.requests.length === 0 && ps.starting.length === 1, 'accepted, starting soon');
+  me = await call('GET', '/me', null, c.token); ok(me.connection.status === 'accepted' && me.subscription.status === 'active' && me.connection.rider === 'Vijay Rathod', 'customer: accepted, rider Vijay');
+
+  // 6. Move the first delivery to today (test only), rider delivers with the customer's code
+  const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+  await db.query(`UPDATE subscriptions SET starts_on = $2 WHERE user_id = (SELECT id FROM users WHERE phone = $1)`, ['+919000000001', today]);
+  await db.query(`UPDATE schedules SET effective_from = $2 WHERE subscription_id IN (SELECT s.id FROM subscriptions s JOIN users u ON u.id = s.user_id WHERE u.phone = $1)`, ['+919000000001', today]);
+  let rs = await call('GET', '/partner/me', null, r.token); ok(rs.stops.length === 1 && rs.stops[0].customer === 'Riya Shah' && rs.stops[0].isNew, 'rider sees Riya as first-delivery stop');
+  const code = await call('GET', '/me/delivery-code', null, c.token); ok(/^\d{4}$/.test(code.code), 'customer has handover code');
+  try { await call('POST', `/partner/deliveries/${rs.stops[0].id}/deliver`, { code: '0000' === code.code ? '1111' : '0000' }, r.token); err = null; } catch (e) { err = e; } ok(err, 'wrong code rejected');
+  rs = await call('POST', `/partner/deliveries/${rs.stops[0].id}/deliver`, { code: code.code }, r.token); ok(rs.stops[0].status === 'processing', 'delivered with code');
+  me = await call('GET', '/me', null, c.token); ok(me.subscription.jarsUsed === 1, 'customer bottles used 1/18');
+  ps = await call('GET', '/partner/me', null, ot); ok(ps.wallet.processing === 2200, 'owner wallet: ₹22 processing');
+
+  // 7. Second customer far away: waitlist only
+  const c2 = await login('9000000002', 'customer');
+  await call('POST', '/me/address', { name: 'Far Customer', line1: 'House 1', area: 'Sihor 364240', lat: 21.71, lng: 71.96, floor: 0 }, c2.token);
+  list = await call('GET', '/partners', null, c2.token); ok(!list.served, 'far customer: not served');
+  console.log('\nALL GOOD');
+  db.end();
+})().catch((e) => { console.error('FAIL', e.message); db.end(); process.exit(1); });

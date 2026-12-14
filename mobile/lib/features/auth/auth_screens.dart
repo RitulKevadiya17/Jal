@@ -9,6 +9,7 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../../data/api.dart';
 import '../../data/app_state.dart';
+import '../../data/location.dart';
 import '../../data/connection.dart';
 import '../../data/models.dart';
 
@@ -327,7 +328,8 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
       });
       if (err != null) return;
       final s = ref.read(appProvider);
-      context.go(s.role == AppRole.partner ? '/p/today' : (isNew || s.address == null ? '/setup' : '/c/home'));
+      final partnerSetup = ref.read(appProvider.notifier).needsPartnerSetup;
+      context.go(s.role == AppRole.partner ? (partnerSetup ? '/p/setup' : '/p/today') : (isNew || s.address == null ? '/setup' : '/c/home'));
       return;
     }
     // Offline demo: only the demo code is accepted.
@@ -470,20 +472,54 @@ class AddressSetupScreen extends ConsumerStatefulWidget {
 
 class _AddressSetupScreenState extends ConsumerState<AddressSetupScreen> {
   final _name = TextEditingController(text: isOnline ? '' : 'Aarav Patel');
-  final _flat = TextEditingController(text: 'Flat 4, Shree Complex');
+  final _flat = TextEditingController(text: isOnline ? '' : 'Flat 4, Shree Complex');
   final _landmark = TextEditingController();
+  final _area = TextEditingController();
   int _floor = 1;
   bool _located = false;
-  bool _outside = false; // demo: pretend the pin is outside every partner's area
-  bool _saving = false;
+  bool _outside = false; // offline demo: pretend the pin is outside every partner's area
+  bool _saving = false, _locating = false;
+  PickedPlace? _place; // online: the real pin
 
   @override
   void dispose() {
     _name.dispose();
     _flat.dispose();
     _landmark.dispose();
+    _area.dispose();
     super.dispose();
   }
+
+  Future<void> _useGps() async {
+    final ok = await confirmSheet(context,
+        title: 'Use your location?',
+        body: 'JalLink uses your location only to place the pin on your building, so delivery partners near you can find you.',
+        confirm: 'Continue',
+        cancel: 'Not now');
+    if (!ok || !mounted) return;
+    setState(() => _locating = true);
+    final p = await currentLocation();
+    if (!mounted) return;
+    setState(() {
+      _locating = false;
+      if (p != null) {
+        _place = p;
+        _located = true;
+      }
+    });
+  }
+
+  Future<void> _chooseArea() async {
+    final p = await pickKnownArea(context);
+    if (p == null || !mounted) return;
+    setState(() {
+      _place = p;
+      _located = true;
+      _area.text = p.label;
+    });
+  }
+
+  bool get _ready => _located && _flat.text.trim().isNotEmpty && (!isOnline || (_name.text.trim().isNotEmpty && _area.text.trim().isNotEmpty));
 
   @override
   Widget build(BuildContext context) {
@@ -495,19 +531,19 @@ class _AddressSetupScreenState extends ConsumerState<AddressSetupScreen> {
       subtitle: 'Only asked once',
       showBack: context.canPop(),
       bottom: FilledButton(
-        onPressed: _located && _flat.text.isNotEmpty && !_saving
+        onPressed: _ready && !_saving
             ? () async {
                 setState(() => _saving = true);
                 final ok = await ref.read(appProvider.notifier).saveAddress(
                     Address(
                       label: 'Home',
                       line1: _flat.text,
-                      area: _outside ? 'Sihor 364240' : 'Waghawadi Road, Bhavnagar 364002',
+                      area: isOnline ? _area.text.trim() : (_outside ? 'Sihor 364240' : 'Waghawadi Road, Bhavnagar 364002'),
                       floor: _floor,
                       landmark: _landmark.text.trim().isEmpty ? null : _landmark.text.trim(),
-                      // Demo pins until the map picker is added: Waghawadi Road (served) or Sihor (not served).
-                      lat: _outside ? 21.7100 : 21.7598,
-                      lng: _outside ? 71.9600 : 72.1495,
+                      // Online: the real pin. Offline demo: Waghawadi Road (served) or Sihor (not served).
+                      lat: isOnline ? _place!.lat : (_outside ? 21.7100 : 21.7598),
+                      lng: isOnline ? _place!.lng : (_outside ? 71.9600 : 72.1495),
                     ),
                     name: _name.text.trim());
                 if (!context.mounted) return;
@@ -524,8 +560,26 @@ class _AddressSetupScreenState extends ConsumerState<AddressSetupScreen> {
       ),
       children: [
         const FieldLabel('Your name'),
-        TextField(controller: _name, decoration: fieldDecoration(context), textCapitalization: TextCapitalization.words),
+        TextField(controller: _name, decoration: fieldDecoration(context), textCapitalization: TextCapitalization.words, onChanged: (_) => setState(() {})),
         const FieldLabel('Address'),
+        if (isOnline) ...[
+          AppCard(
+            padding: EdgeInsets.zero,
+            child: Column(children: [
+              RowTile(
+                icon: Icons.my_location_rounded,
+                title: _locating ? 'Getting your location…' : (_place?.fromGps == true ? 'Pin placed at your location' : 'Use my current location'),
+                subtitle: _place == null ? 'Stand at your building for the best pin' : '${_place!.label} · ${coordsText(_place!.lat, _place!.lng)}',
+                onTap: _locating ? null : _useGps,
+                chevron: false,
+                trailing: _place?.fromGps == true ? Icon(Icons.check_circle_rounded, color: c.ok) : null,
+              ),
+              RowTile(icon: Icons.list_alt_rounded, title: 'Choose area from list', subtitle: 'If GPS is not available', onTap: _chooseArea),
+            ]),
+          ),
+          const Gap(10),
+          TextField(controller: _area, decoration: fieldDecoration(context, hint: 'Area, city, pincode (e.g. Waghawadi Road, Bhavnagar 364002)'), onChanged: (_) => setState(() {})),
+        ] else ...[
         AppCard(
           padding: EdgeInsets.zero,
           onTap: () async {
@@ -562,6 +616,7 @@ class _AddressSetupScreenState extends ConsumerState<AddressSetupScreen> {
             child: Text(_outside ? 'Demo: use Bhavnagar pin (served)' : 'Demo: try a pin outside the service area'),
           ),
         ),
+        ],
         const Gap(10),
         TextField(controller: _flat, decoration: fieldDecoration(context, hint: 'House / flat / building'), onChanged: (_) => setState(() {})),
         const Gap(10),

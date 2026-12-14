@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
+import '../../data/api.dart';
 import '../../data/app_state.dart';
 import 'today_screens.dart';
 
@@ -245,10 +246,12 @@ class VehiclesScreen extends StatelessWidget {
 // =====================================================================
 // P17 Delivery area
 // =====================================================================
-class DeliveryAreaScreen extends StatelessWidget {
+class DeliveryAreaScreen extends ConsumerWidget {
   const DeliveryAreaScreen({super.key});
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = ref.watch(appProvider);
+    final zone = isOnline ? (s.serviceArea ?? '—') : 'Bhavnagar - West';
     return AppPage(
       title: 'My Delivery Area',
       children: [
@@ -269,17 +272,17 @@ class DeliveryAreaScreen extends StatelessWidget {
                       width: double.infinity,
                       padding: const EdgeInsets.fromLTRB(14, 24, 14, 12),
                       decoration: const BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x00FFFFFF), Color(0xE6FFFFFF)])),
-                      child: Text('Bhavnagar - West', style: sora(19, color: c.text)),
+                      child: Text(zone, style: sora(19, color: c.text)),
                     ),
                   ),
                 ]),
               ),
             ),
             const Gap(12),
-            const ListGroup(children: [
-              _Field(Icons.location_on_rounded, 'Assigned Zone', 'Bhavnagar - West'),
-              _Field(Icons.route_rounded, 'Assigned Route', 'Route 12'),
-              _Field(Icons.groups_rounded, 'Total Assigned Customers', '128 Customers'),
+            ListGroup(children: [
+              _Field(Icons.location_on_rounded, isOnline ? 'Delivery area (radius)' : 'Assigned Zone', zone),
+              _Field(Icons.route_rounded, 'Assigned Route', isOnline ? s.routeName : 'Route 12'),
+              _Field(Icons.groups_rounded, isOnline ? "Today's stops" : 'Total Assigned Customers', isOnline ? '${s.stops.length} stops' : '128 Customers'),
             ]),
             const Gap(12),
             AppCard(

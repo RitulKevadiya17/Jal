@@ -90,7 +90,8 @@ const server = http.createServer(async (req, res) => {
     const who = verify(token);
     if (r.auth && !who) throw new HttpError(401, 'unauthorized', 'Please log in again');
     if (r.auth === 'customer' && who.role !== 'customer') throw new HttpError(403, 'forbidden');
-    if (r.auth === 'partner' && who.role !== 'partner') throw new HttpError(403, 'forbidden');
+    if ((r.auth === 'partner' || r.auth === 'partner-setup') && who.role !== 'partner') throw new HttpError(403, 'forbidden');
+    if (r.auth === 'partner' && !who.pid) throw new HttpError(409, 'setup_required', 'Finish setting up your delivery business first.');
     const body = req.method === 'GET' ? {} : await readJson(req);
     out = await r.fn({ params, query: Object.fromEntries(url.searchParams), body, who });
   } catch (e) {
@@ -132,15 +133,14 @@ route('POST', '/auth/verify', null, async ({ body }) => {
     }
     let m = await t.one('SELECT id, partner_id, role FROM partner_members WHERE user_id = $1 AND is_active', [u.id]);
     if (!m) {
-      // Demo: an unknown number logging in as a partner joins Ramesh Patel's team as a rider.
-      const p = await t.one(`SELECT id FROM partners WHERE code = 'JLDP0123'`);
-      if (!p) throw bad('not_partner', 'This number is not registered as a delivery partner.');
-      const route7 = await t.one(`SELECT id FROM routes WHERE partner_id = $1 AND name = 'Route 7'`, [p.id]);
-      m = await t.one(`INSERT INTO partner_members(partner_id, user_id, role, code, route_id)
-                       VALUES ($1, $2, 'rider', 'JLR' || lpad((floor(random()*90000)+10000)::text, 5, '0'), $3) RETURNING id, partner_id, role`,
-        [p.id, u.id, route7 && route7.id]);
-      await t.query(`INSERT INTO user_roles(user_id, role) VALUES ($1, 'rider') ON CONFLICT DO NOTHING`, [u.id]);
-      if (!u.full_name) await t.query(`UPDATE users SET full_name = 'Rider ' || right(phone, 4) WHERE id = $1`, [u.id]);
+      // A fleet owner added this number as a rider: join that team now.
+      const inv = await t.one(`SELECT * FROM partner_invites WHERE phone = $1 AND accepted_at IS NULL AND cancelled_at IS NULL
+                               ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, [phone]);
+      if (inv) m = await joinAsRider(t, inv, u);
+    }
+    if (!m) {
+      // New delivery partner: they set up their business next (POST /partner/register).
+      return { token: sign({ uid: u.id, role }), role, isNew: true, needsSetup: true, name: u.full_name };
     }
     return { token: sign({ uid: u.id, role, pid: m.partner_id, mid: m.id }), role, isNew: false, memberRole: m.role };
   });
@@ -562,6 +562,125 @@ route('GET', '/notifications', null, async ({ who }) => {
   return rows;
 });
 
+// ================================================================= PARTNER SIGN-UP
+const rupees = (v) => Math.round(Number(v) * 100);
+
+async function joinAsRider(t, inv, u) {
+  const n = await t.one('SELECT count(*)::int AS n FROM routes WHERE partner_id = $1', [inv.partner_id]);
+  let vehicleId = null;
+  if (inv.vehicle_no) {
+    const v = await t.one(`INSERT INTO vehicles(partner_id, reg_number, model, kind) VALUES ($1, upper($2), $3, 'two_wheeler')
+                           ON CONFLICT (reg_number) DO NOTHING RETURNING id`, [inv.partner_id, inv.vehicle_no, inv.vehicle_model || 'Two Wheeler']);
+    vehicleId = v && v.id;
+  }
+  const r = await t.one(`INSERT INTO routes(partner_id, name, vehicle_id) VALUES ($1, $2, $3) RETURNING id`,
+    [inv.partner_id, `Route ${n.n + 1}`, vehicleId]);
+  const m = await t.one(`INSERT INTO partner_members(partner_id, user_id, role, code, route_id, on_duty)
+                         VALUES ($1, $2, 'rider', 'JLR' || nextval('member_code_seq'), $3, true) RETURNING id, partner_id, role`,
+    [inv.partner_id, u.id, r.id]);
+  await t.query(`INSERT INTO user_roles(user_id, role) VALUES ($1, 'rider') ON CONFLICT DO NOTHING`, [u.id]);
+  if (!u.full_name) await t.query('UPDATE users SET full_name = $2 WHERE id = $1', [u.id, inv.name]);
+  await t.query('UPDATE partner_invites SET accepted_at = now() WHERE id = $1', [inv.id]);
+  const owner = await t.one('SELECT owner_user_id FROM partners WHERE id = $1', [inv.partner_id]);
+  await t.query(`INSERT INTO notifications(user_id, category, title, body) VALUES ($1,'partner',$2,$3)`,
+    [owner.owner_user_id, `${inv.name} joined your team`, `${inv.name} logged in and is ready to deliver.`]);
+  return m;
+}
+
+// Plans and suggested prices for the sign-up form.
+route('GET', '/partner/setup', 'partner-setup', async ({ who }) => {
+  const plans = await db.many('SELECT jar_count AS jars, validity_days FROM plan_catalog WHERE is_active ORDER BY sort_order');
+  const u = await db.one('SELECT full_name, phone FROM users WHERE id = $1', [who.uid]);
+  const base = { 11: 330, 18: 511, 27: 749 };
+  return {
+    name: u.full_name || '', phone: u.phone,
+    plans: plans.map((p) => ({ jars: p.jars, validityDays: p.validity_days,
+      suggested: { standard: base[p.jars] || p.jars * 28, premium: Math.round((base[p.jars] || p.jars * 28) * 1.16) } })),
+    slots: ['07:00-09:00', '09:00-11:00', '17:00-19:00'],
+    radiusKm: [2, 3, 5, 8],
+  };
+});
+
+route('POST', '/partner/register', 'partner-setup', async ({ who, body }) => {
+  if (who.pid) throw bad('already_registered', 'This number already has a delivery business.');
+  const name = String(body.name || '').trim(), business = String(body.businessName || '').trim() || name;
+  const lat = Number(body.lat), lng = Number(body.lng), radiusKm = Number(body.radiusKm) || 3;
+  if (name.length < 2) throw bad('name', 'Enter your name');
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw bad('location', 'Set your delivery area location');
+  if (radiusKm < 0.5 || radiusKm > 20) throw bad('radius', 'Delivery radius must be 0.5–20 km');
+  const slots = (Array.isArray(body.slots) && body.slots.length ? body.slots : ['07:00-09:00']).map((x) => String(x).split('-'));
+  for (const [a, b] of slots) if (!/^\d\d:\d\d$/.test(a) || !/^\d\d:\d\d$/.test(b) || b <= a) throw bad('slots', 'Check your delivery time slots');
+  const prices = body.prices || {};
+  const ids = await db.tx(async (t) => {
+    const exists = await t.one('SELECT 1 FROM partners WHERE owner_user_id = $1', [who.uid]);
+    if (exists) throw bad('already_registered', 'This number already has a delivery business.');
+    await t.query('UPDATE users SET full_name = $2, updated_at = now() WHERE id = $1', [who.uid, name]);
+    await t.query(`INSERT INTO user_roles(user_id, role) VALUES ($1, 'partner_owner') ON CONFLICT DO NOTHING`, [who.uid]);
+    const p = await t.one(`INSERT INTO partners(owner_user_id, business_name, code, status, water_source, accepting_new, approved_at)
+                           VALUES ($1, $2, 'JLDP' || nextval('partner_code_seq'), 'active', $3, true, now()) RETURNING id, code`,
+      [who.uid, business, String(body.waterSource || '').trim() || null]);
+    let vehicleId = null;
+    if (body.vehicleNo) {
+      const v = await t.one(`INSERT INTO vehicles(partner_id, reg_number, model, kind) VALUES ($1, upper($2), $3, 'three_wheeler') RETURNING id`,
+        [p.id, String(body.vehicleNo).trim(), String(body.vehicleModel || 'Delivery vehicle').trim()]);
+      vehicleId = v.id;
+    }
+    const r = await t.one(`INSERT INTO routes(partner_id, name, vehicle_id) VALUES ($1, 'Route 1', $2) RETURNING id`, [p.id, vehicleId]);
+    const m = await t.one(`INSERT INTO partner_members(partner_id, user_id, role, code, route_id, on_duty) VALUES ($1, $2, 'owner', $3, $4, true) RETURNING id`,
+      [p.id, who.uid, p.code, r.id]);
+    await t.query(`INSERT INTO partner_service_areas(partner_id, name, kind, center_lat, center_lng, radius_m, route_id, status, approved_at)
+                   VALUES ($1, $2, 'circle', $3, $4, $5, $6, 'approved', now())`,
+      [p.id, String(body.areaName || '').trim() || 'My area', lat, lng, Math.round(radiusKm * 1000), r.id]);
+    for (const [a, b] of slots) await t.query('INSERT INTO delivery_slots(partner_id, starts, ends) VALUES ($1, $2, $3)', [p.id, a, b]);
+    const plans = await t.many('SELECT id, jar_count FROM plan_catalog WHERE is_active');
+    const base = { 11: 330, 18: 511, 27: 749 };
+    for (const pl of plans) for (const tier of ['standard', 'premium']) {
+      const fallback = (base[pl.jar_count] || pl.jar_count * 28) * (tier === 'premium' ? 1.16 : 1);
+      const rs = Number((prices[tier] || {})[pl.jar_count]) || fallback;
+      if (rs < 10 || rs > 100000) throw bad('price', 'Check your prices');
+      await t.query('INSERT INTO partner_rates(partner_id, plan_id, tier, price, approved_at) VALUES ($1, $2, $3, $4, now())', [p.id, pl.id, tier, rupees(rs)]);
+    }
+    if (body.bank && body.bank.accountLast4) {
+      await t.query(`INSERT INTO bank_accounts(partner_id, holder_name, bank_name, account_last4, account_token, ifsc, verified)
+                     VALUES ($1, $2, $3, $4, 'tok_demo_' || $4, upper($5), true)`,
+        [p.id, body.bank.holder || name, body.bank.name || 'Bank', String(body.bank.accountLast4).slice(-4), body.bank.ifsc || 'DEMO0000000']);
+    }
+    // Anyone who joined the waitlist inside this new area hears about it.
+    await t.query(`WITH hit AS (UPDATE area_waitlist SET notified_at = now()
+                     WHERE notified_at IS NULL AND distance_m(lat, lng, $2::float8, $3::float8) <= $4::int RETURNING user_id)
+                   INSERT INTO notifications(user_id, category, title, body)
+                   SELECT DISTINCT user_id, 'partner', 'A delivery partner now serves your area', $1::text || ' started delivering near you. Open JalLink to connect.' FROM hit`,
+      [business, lat, lng, Math.round(radiusKm * 1000)]);
+    return { pid: p.id, mid: m.id };
+  });
+  const next = { uid: who.uid, role: 'partner', pid: ids.pid, mid: ids.mid };
+  return { token: sign(next), state: await partnerState(next) };
+});
+
+// Fleet owner adds a rider by phone; the rider joins when they log in with that number.
+route('POST', '/partner/riders', 'partner', async ({ who, body }) => {
+  const me = await db.one('SELECT role FROM partner_members WHERE id = $1', [who.mid]);
+  if (!me || me.role !== 'owner') throw new HttpError(403, 'owner_only', 'Only the fleet owner can add riders');
+  const phone = normPhone(body.phone), name = String(body.name || '').trim();
+  if (name.length < 2) throw bad('name', "Enter the rider's name");
+  await db.tx(async (t) => {
+    const u = await t.one('SELECT id, full_name FROM users WHERE phone = $1', [phone]);
+    if (u) {
+      const m = await t.one('SELECT partner_id FROM partner_members WHERE user_id = $1 AND is_active', [u.id]);
+      if (m) throw bad('already_member', m.partner_id === who.pid ? 'This rider is already in your team' : 'This number already delivers for another partner');
+    }
+    await t.query(`UPDATE partner_invites SET cancelled_at = now() WHERE phone = $1 AND accepted_at IS NULL AND cancelled_at IS NULL`, [phone]);
+    await t.query(`INSERT INTO partner_invites(partner_id, phone, name, vehicle_model, vehicle_no, invited_by) VALUES ($1,$2,$3,$4,$5,$6)`,
+      [who.pid, phone, name, body.vehicleModel || null, String(body.vehicleNo || '').trim() || null, who.uid]);
+  });
+  return partnerState(who);
+});
+
+route('POST', '/partner/riders/invites/:id/cancel', 'partner', async ({ who, params }) => {
+  await db.query('UPDATE partner_invites SET cancelled_at = now() WHERE id = $1 AND partner_id = $2 AND accepted_at IS NULL', [params.id, who.pid]);
+  return partnerState(who);
+});
+
 // ================================================================= PARTNER
 async function partnerState(who) {
   await db.query('SELECT expire_partner_requests(), release_partner_earnings()');
@@ -610,6 +729,9 @@ async function partnerState(who) {
   const bank = await db.one('SELECT bank_name, account_last4, holder_name, ifsc, verified FROM bank_accounts WHERE partner_id = $1 AND is_primary LIMIT 1', [who.pid]);
   const fmt = (d) => new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
   const bonusAmt = Number(await setting('partner_referral_bonus_paise', 100000));
+  const invites = isOwner ? await db.many(`SELECT id, name, phone, created_at FROM partner_invites
+      WHERE partner_id = $1 AND accepted_at IS NULL AND cancelled_at IS NULL ORDER BY created_at DESC`, [who.pid]) : [];
+  const area = await db.one(`SELECT name, center_lat, center_lng, radius_m FROM partner_service_areas WHERE partner_id = $1 AND status = 'approved' LIMIT 1`, [who.pid]);
 
   return {
     partner: { id: p.id, name: p.business_name, code: p.code, rating: Number(p.rating_avg) },
@@ -627,6 +749,8 @@ async function partnerState(who) {
     },
     requests: requests.map((r) => ({ id: r.id, customer: r.full_name || 'New customer', address: `${r.line1}, ${[r.line2, r.city, r.pincode].filter(Boolean).join(', ')}`,
       floor: r.floor, tier: r.tier || 'standard', planJars: r.jars_total || 0, amountHeld: Number(r.total || 0), respondBy: r.respond_by, requestedAt: r.requested_at, landmark: r.landmark })),
+    invites: invites.map((x) => ({ id: x.id, name: x.name, phone: x.phone.replace('+91', ''), invitedOn: fmt(x.created_at) })),
+    area: area && { name: area.name, lat: area.center_lat, lng: area.center_lng, radiusKm: area.radius_m / 1000 },
     starting: starting.map((x) => ({ customer: x.full_name, address: x.line1, floor: x.floor, rider: x.rider, firstDelivery: x.first })),
     referrals: referrals.map((r) => ({ name: r.name, joined: fmt(r.created_at), days: r.eligible_days, required: r.required_days,
       status: { bonus_paid: 'Bonus Received', in_progress: 'In Progress', not_eligible: 'Not Eligible' }[r.status] || r.status, bonus: bonusAmt })),

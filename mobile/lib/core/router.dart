@@ -13,6 +13,7 @@ import '../features/customer/home_screen.dart';
 import '../features/customer/plan_screens.dart';
 import '../features/partner/money_screens.dart';
 import '../features/partner/partner_account_screens.dart';
+import '../features/partner/partner_setup_screen.dart';
 import '../features/partner/team_screens.dart';
 import '../features/partner/today_screens.dart';
 import 'theme.dart';
@@ -40,6 +41,7 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       r('/otp', (_) => const OtpScreen()),
       r('/setup', (_) => const AddressSetupScreen()),
+      r('/p/setup', (_) => const PartnerSetupScreen()),
 
       // ---------------- customer tabs ----------------
       StatefulShellRoute.indexedStack(

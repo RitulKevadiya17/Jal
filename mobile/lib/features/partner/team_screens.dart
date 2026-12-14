@@ -114,7 +114,7 @@ class _MyTeamScreenState extends ConsumerState<MyTeamScreen> {
             Text('$done of $assigned bottles', style: TextStyle(fontWeight: FontWeight.w700, color: c.primary)),
           ]),
           const Gap(8),
-          Bar(done / assigned),
+          Bar(assigned == 0 ? 0 : done / assigned),
           const Gap(8),
           for (final r in s.riders)
             Padding(
@@ -143,8 +143,71 @@ class _MyTeamScreenState extends ConsumerState<MyTeamScreen> {
             onTap: () => toast(context, '${m.$1} · ${m.$2}'),
           ),
       ]),
+      if (isOnline && s.isOwner) ...[
+        const Gap(10),
+        OutlinedButton.icon(onPressed: () => _addRider(context), icon: const Icon(Icons.person_add_alt_1_rounded), label: const Text('Add a rider')),
+        if (s.invites.isNotEmpty) ...[
+          const SectionTitle('Waiting to log in'),
+          ListGroup(children: [
+            for (final i in s.invites)
+              RowTile(
+                icon: Icons.hourglass_top_rounded,
+                tone: Tone.gold,
+                title: i.$2,
+                subtitle: '${i.$3} · joins when they log in with this number as "I deliver water"',
+                chevron: false,
+                trailing: TextButton(
+                  onPressed: () => ref.read(appProvider.notifier).cancelRiderInvite(i.$1),
+                  child: const Text('Remove'),
+                ),
+              ),
+          ]),
+        ],
+      ],
       const Hint('BEHIND = at least 15% fewer bottles delivered than expected for this time of the morning. Recalculated every 15 minutes.'),
     ];
+  }
+
+  Future<void> _addRider(BuildContext context) async {
+    final name = TextEditingController(), phone = TextEditingController(), vehicle = TextEditingController();
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: Colors.white,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => Theme(
+        data: AppTheme.light,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(20, 0, 20, 20 + MediaQuery.of(ctx).viewInsets.bottom),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text('Add a rider', style: sora(20, color: ctx.c.text)),
+            const SizedBox(height: 6),
+            Muted('They log in with this number and choose "I deliver water". They join your team automatically.', size: 14),
+            const SizedBox(height: 14),
+            TextField(controller: name, decoration: fieldDecoration(ctx, hint: "Rider's name"), textCapitalization: TextCapitalization.words),
+            const SizedBox(height: 10),
+            TextField(
+              controller: phone,
+              keyboardType: TextInputType.phone,
+              maxLength: 10,
+              decoration: fieldDecoration(ctx, hint: '10-digit mobile number').copyWith(counterText: ''),
+            ),
+            const SizedBox(height: 10),
+            TextField(controller: vehicle, decoration: fieldDecoration(ctx, hint: 'Vehicle number (optional)'), textCapitalization: TextCapitalization.characters),
+            const SizedBox(height: 16),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add rider')),
+          ]),
+        ),
+      ),
+    );
+    if (ok != true) return;
+    final digits = phone.text.replaceAll(RegExp(r'\D'), '');
+    if (name.text.trim().length < 2 || digits.length != 10) {
+      showAppMessage('Enter a name and a 10-digit mobile number');
+      return;
+    }
+    final done = await ref.read(appProvider.notifier).addRider(name.text.trim(), digits, vehicleNo: vehicle.text.trim());
+    if (done && context.mounted) toast(context, '${name.text.trim()} added. Ask them to log in with $digits.');
   }
 
   Widget _status(String st) {

@@ -66,6 +66,8 @@ class AppState {
     this.bank = 'HDFC Bank|5678|Ramesh Patel|HDFC0001234',
     this.businessName,
     this.loading = false,
+    this.invites = const [],
+    this.serviceArea,
   });
 
   final AppRole role;
@@ -113,6 +115,10 @@ class AppState {
   final String memberName, memberCode, routeName, vehicle, vehicleNo, bank;
   final String? businessName;
   final bool loading;
+  /// Riders the owner added who haven't logged in yet: (inviteId, name, phone).
+  final List<(String, String, String)> invites;
+  /// Partner's delivery area, e.g. 'Waghawadi Road · 3 km'.
+  final String? serviceArea;
 
   Partner? get partner {
     if (partnerId == null) return null;
@@ -180,6 +186,8 @@ class AppState {
     String? bank,
     String? businessName,
     bool? loading,
+    List<(String, String, String)>? invites,
+    String? serviceArea,
   }) =>
       AppState(
         role: role ?? this.role,
@@ -234,6 +242,8 @@ class AppState {
         bank: bank ?? this.bank,
         businessName: businessName ?? this.businessName,
         loading: loading ?? this.loading,
+        invites: invites ?? this.invites,
+        serviceArea: serviceArea ?? this.serviceArea,
       );
 }
 
@@ -291,8 +301,45 @@ class AppController extends Notifier<AppState> {
   Future<bool> refresh() async {
     if (!isOnline || !_api.hasSession) return false;
     final partner = _api.role == 'partner';
+    if (partner && needsPartnerSetup) return true;
     return _call(() => _api.get(partner ? '/partner/me' : '/me'), partner: partner);
   }
+
+  /// A new delivery-partner number that hasn't set up its business yet.
+  bool needsPartnerSetup = false;
+
+  /// Plans + suggested prices for the partner sign-up form.
+  Future<Map<String, dynamic>?> partnerSetupForm() async {
+    try {
+      return await _api.get('/partner/setup') as Map<String, dynamic>;
+    } on ApiException catch (e) {
+      showAppMessage(e.message);
+      return null;
+    }
+  }
+
+  /// Creates the delivery business. On success the session becomes a full partner session.
+  Future<bool> registerPartner(Map<String, dynamic> form) async {
+    state = state.copyWith(loading: true);
+    try {
+      final j = await _api.post('/partner/register', form) as Map<String, dynamic>;
+      await _api.saveSession('${j['token']}', 'partner');
+      needsPartnerSetup = false;
+      _applyPartner(j['state'] as Map<String, dynamic>);
+      return true;
+    } on ApiException catch (e) {
+      showAppMessage(e.message);
+      return false;
+    } finally {
+      state = state.copyWith(loading: false);
+    }
+  }
+
+  /// Fleet owner adds a rider by phone number.
+  Future<bool> addRider(String name, String phone, {String? vehicleNo}) =>
+      _call(() => _api.post('/partner/riders', {'name': name, 'phone': phone, if (vehicleNo != null && vehicleNo.isNotEmpty) 'vehicleNo': vehicleNo}), partner: true);
+
+  Future<bool> cancelRiderInvite(String id) => _call(() => _api.post('/partner/riders/invites/$id/cancel'), partner: true);
 
   /// For pull-to-refresh.
   Future<void> refreshQuiet() async {
@@ -418,7 +465,14 @@ class AppController extends Notifier<AppState> {
           ('${x['customer']}', '${x['address']}', x['floor'] as int, '${x['rider'] ?? ''}', '${x['firstDelivery']}'),
       ],
       bank: bank == null ? '' : '${bank['name']}|${bank['last4']}|${bank['holder']}|${bank['ifsc']}',
+      invites: [for (final x in ((j['invites'] as List?) ?? const [])) ('${x['id']}', '${x['name']}', '${x['phone']}')],
+      serviceArea: j['area'] == null ? null : '${j['area']['name']} · ${_km(j['area']['radiusKm'])} km',
     );
+  }
+
+  static String _km(dynamic v) {
+    final n = (v as num).toDouble();
+    return n == n.roundToDouble() ? '${n.round()}' : n.toStringAsFixed(1);
   }
 
   // =====================================================================
@@ -443,6 +497,8 @@ class AppController extends Notifier<AppState> {
     try {
       final j = await _api.post('/auth/verify', {'phone': state.phone, 'code': code, 'role': state.role.name}) as Map<String, dynamic>;
       await _api.saveSession('${j['token']}', '${j['role']}');
+      needsPartnerSetup = j['needsSetup'] == true;
+      if (needsPartnerSetup) return (null, true);
       final ok = await refresh();
       return (ok ? null : 'Could not load your account. Try again.', j['isNew'] == true);
     } on ApiException catch (e) {
@@ -455,9 +511,20 @@ class AppController extends Notifier<AppState> {
     if (!isOnline || !await _api.loadSession()) return null;
     final partner = _api.role == 'partner';
     state = state.copyWith(role: partner ? AppRole.partner : AppRole.customer);
+    if (partner) {
+      try {
+        _applyPartner(await _api.get('/partner/me') as Map<String, dynamic>);
+        return '/p/today';
+      } on ApiException catch (e) {
+        if (e.code == 'setup_required') {
+          needsPartnerSetup = true;
+          return '/p/setup';
+        }
+        return null;
+      }
+    }
     final ok = await refresh();
     if (!ok) return null;
-    if (partner) return '/p/today';
     return state.address == null ? '/setup' : '/c/home';
   }
 
