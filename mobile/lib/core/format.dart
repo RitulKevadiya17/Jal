@@ -12,3 +12,4 @@ String dayLong(DateTime d) => DateFormat('EEE, d MMM yyyy').format(d);
 String dateOnly(DateTime d) => DateFormat('d MMM').format(d);
 String clock(DateTime d) => DateFormat('h:mm a').format(d);
 String dateFull(DateTime d) => DateFormat('dd MMM yyyy').format(d);
+String monthYear(DateTime d) => DateFormat('MMMM yyyy').format(d);

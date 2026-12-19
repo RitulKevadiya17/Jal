@@ -4,7 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
-import '../../data/models.dart';
+import '../../data/api.dart';
 import '../../data/remote.dart';
 
 const _icons = <String, IconData>{
@@ -169,12 +169,12 @@ class _BizPhoto extends ConsumerWidget {
 }
 
 class _ContactButtons extends StatelessWidget {
-  const _ContactButtons({required this.name});
-  final String name;
+  const _ContactButtons({required this.b});
+  final Business b;
   @override
   Widget build(BuildContext context) => Row(mainAxisSize: MainAxisSize.min, children: [
         InkResponse(
-          onTap: () => toast(context, 'Calling $name…'),
+          onTap: () => callPhone(b.phone),
           child: Container(
             width: 40,
             height: 40,
@@ -184,7 +184,7 @@ class _ContactButtons extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         InkResponse(
-          onTap: () => toast(context, 'Opening WhatsApp…'),
+          onTap: () => openWhatsApp(b.whatsapp.isEmpty ? b.phone : b.whatsapp, 'Hi, I found ${b.name} on JalLink.'),
           child: const CircleAvatar(radius: 20, backgroundColor: _whatsGreen, child: Icon(Icons.chat_rounded, color: Colors.white, size: 20)),
         ),
       ]);
@@ -212,7 +212,7 @@ class _BusinessListScreenState extends ConsumerState<BusinessListScreen> {
       ]);
     }
     final list = [...async.requireValue];
-    if (_sort == 1) list.sort((a, b) => a.km.compareTo(b.km));
+    if (_sort == 1) list.sort((a, b) => (a.km ?? 9999).compareTo(b.km ?? 9999));
     if (_sort == 2) list.sort((a, b) => b.rating.compareTo(a.rating));
     return AppPage(
       title: widget.category,
@@ -276,15 +276,16 @@ class _BizCard extends StatelessWidget {
               const Icon(Icons.star_rounded, color: Color(0xFFF5A524), size: 18),
               Text(' ${b.rating} (${b.ratingCount})', style: TextStyle(color: c.text, fontSize: 13)),
             ]),
-            Row(children: [
-              Icon(Icons.location_on_rounded, color: c.muted, size: 15),
-              Text(' ${b.km} km', style: TextStyle(color: c.muted, fontSize: 13)),
-            ]),
+            if (b.km != null)
+              Row(children: [
+                Icon(Icons.location_on_rounded, color: c.muted, size: 15),
+                Text(' ${b.km} km away', style: TextStyle(color: c.muted, fontSize: 13)),
+              ]),
             const Gap(6),
             Row(children: [
               Flexible(child: Pill(b.category, tone: Tone.gold)),
               const Spacer(),
-              _ContactButtons(name: b.name),
+              _ContactButtons(b: b),
             ]),
           ]),
         ),
@@ -313,13 +314,6 @@ class BusinessDetailScreen extends ConsumerWidget {
     return AppPage(
       title: mine ? 'My Listing' : 'Business Details',
       padding: const EdgeInsets.fromLTRB(0, 0, 0, 24),
-      bottom: Builder(
-        builder: (context) => FilledButton(
-          style: FilledButton.styleFrom(backgroundColor: context.c.primary, foregroundColor: Colors.white, minimumSize: const Size.fromHeight(54)),
-          onPressed: () => toast(context, 'Opens “Add contact” with the details filled in'),
-          child: const Text('Save to My Contacts'),
-        ),
-      ),
       children: [
         _BizPhoto(category: b.category, height: 180, radius: 0),
         Builder(builder: (context) {
@@ -347,9 +341,6 @@ class BusinessDetailScreen extends ConsumerWidget {
               Row(children: [
                 const Icon(Icons.star_rounded, color: Color(0xFFF5A524), size: 19),
                 Text(' ${b.rating} (${b.ratingCount} reviews)', style: TextStyle(color: c.text, fontSize: 13.5)),
-                const SizedBox(width: 16),
-                Icon(Icons.location_on_rounded, color: c.muted, size: 16),
-                Text(' ${b.km} km', style: TextStyle(color: c.text, fontSize: 13.5)),
               ]),
               const Gap(8),
               Pill(b.category, tone: Tone.gold),
@@ -358,7 +349,7 @@ class BusinessDetailScreen extends ConsumerWidget {
                 Expanded(
                   child: FilledButton.icon(
                     style: FilledButton.styleFrom(backgroundColor: _callGreen, foregroundColor: Colors.white, minimumSize: const Size.fromHeight(48)),
-                    onPressed: () => toast(context, 'Calling $phone…'),
+                    onPressed: () => callPhone(phone),
                     icon: const Icon(Icons.call_rounded),
                     label: const Text('Call'),
                   ),
@@ -367,49 +358,85 @@ class BusinessDetailScreen extends ConsumerWidget {
                 Expanded(
                   child: FilledButton.icon(
                     style: FilledButton.styleFrom(backgroundColor: _whatsGreen, foregroundColor: Colors.white, minimumSize: const Size.fromHeight(48)),
-                    onPressed: () => toast(context, 'Opening WhatsApp…'),
+                    onPressed: () => openWhatsApp(b.whatsapp.isEmpty ? phone : b.whatsapp, 'Hi, I found ${b.name} on JalLink.'),
                     icon: const Icon(Icons.chat_rounded),
                     label: const Text('WhatsApp'),
                   ),
                 ),
               ]),
               const Gap(8),
-              info(Icons.location_on_rounded, 'Address', address,
-                  trailing: IconButton.outlined(onPressed: () => toast(context, 'Opens Google Maps'), icon: Icon(Icons.location_on_rounded, color: c.primary))),
+              if (address.isNotEmpty) info(Icons.location_on_rounded, 'Address', address),
               Divider(color: c.line, height: 1),
-              info(Icons.description_rounded, 'About Us', about),
+              if (about.isNotEmpty) info(Icons.description_rounded, 'About', about),
+              if (hours.isNotEmpty) info(Icons.schedule_rounded, 'Business Hours', hours),
               const Gap(6),
-              Text('Photos', style: TextStyle(fontWeight: FontWeight.w700, color: c.text, fontSize: 15)),
-              const Gap(8),
-              Row(children: [
-                for (var i = 0; i < 3; i++) ...[
-                  if (i > 0) const SizedBox(width: 6),
-                  Expanded(
-                    child: Stack(children: [
-                      _BizPhoto(category: b.category, width: double.infinity, height: 76, radius: 8),
-                      if (i == 2)
-                        Positioned.fill(
-                          child: Container(
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(color: Colors.black45, borderRadius: BorderRadius.circular(8)),
-                            child: const Text('+5', style: TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w700)),
-                          ),
-                        ),
-                    ]),
-                  ),
-                ],
-              ]),
-              const Gap(8),
-              info(Icons.schedule_rounded, 'Business Hours', hours),
+              InfoBox('Businesses are listed by JalLink customers. JalLink does not check or guarantee them.', tone: Tone.muted),
               if (!mine)
                 Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  TextButton(onPressed: () => toast(context, 'Thanks, rating saved'), child: const Text('Rate this business')),
-                  TextButton(style: TextButton.styleFrom(foregroundColor: c.danger), onPressed: () => toast(context, 'Report sent to JalLink'), child: const Text('Report listing')),
+                  TextButton(onPressed: () => _rate(context, b.id), child: const Text('Rate this business')),
+                  TextButton(style: TextButton.styleFrom(foregroundColor: c.danger), onPressed: () => _report(context, b.id), child: const Text('Report listing')),
                 ]),
             ]),
           );
         }),
       ],
     );
+  }
+}
+
+Future<void> _rate(BuildContext context, String id) async {
+  final stars = await showModalBottomSheet<int>(
+    context: context,
+    showDragHandle: true,
+    backgroundColor: Colors.white,
+    builder: (ctx) => Theme(
+      data: AppTheme.light,
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text('Rate this business', style: sora(18, color: ctx.c.text)),
+            const Gap(14),
+            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              for (var i = 1; i <= 5; i++)
+                IconButton(iconSize: 38, onPressed: () => Navigator.pop(ctx, i), icon: const Icon(Icons.star_rounded, color: Color(0xFFF5A524))),
+            ]),
+            const Muted('Tap the number of stars.'),
+          ]),
+        ),
+      ),
+    ),
+  );
+  if (stars == null) return;
+  try {
+    await Api.instance.post('/business/$id/rate', {'stars': stars});
+    showAppMessage('Thanks, your rating is saved');
+  } on ApiException catch (e) {
+    showAppMessage(e.message);
+  }
+}
+
+Future<void> _report(BuildContext context, String id) async {
+  const reasons = [('wrong_details', 'Wrong phone or details'), ('fake_or_spam', 'Fake or spam'), ('offensive', 'Offensive content'), ('closed', 'Business closed'), ('other', 'Something else')];
+  final r = await showModalBottomSheet<String>(
+    context: context,
+    showDragHandle: true,
+    backgroundColor: Colors.white,
+    builder: (ctx) => Theme(
+      data: AppTheme.light,
+      child: SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text('Why are you reporting this?', style: sora(17, color: ctx.c.text)),
+          for (final (k, label) in reasons) ListTile(title: Text(label), onTap: () => Navigator.pop(ctx, k)),
+        ]),
+      ),
+    ),
+  );
+  if (r == null) return;
+  try {
+    await Api.instance.post('/business/$id/report', {'reason': r});
+    showAppMessage('Thanks. JalLink will check this listing.');
+  } on ApiException catch (e) {
+    showAppMessage(e.message);
   }
 }

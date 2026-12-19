@@ -7,9 +7,8 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
-import '../../data/app_state.dart';
-import '../../data/models.dart';
 import '../../data/remote.dart';
+import '../../data/store.dart';
 
 const _teal = Color(0xFF3FD8D2);
 const _authGradient = LinearGradient(colors: [Color(0xFF52E5DC), Color(0xFF1592C4)]);
@@ -95,9 +94,9 @@ class _LegalLinks extends StatelessWidget {
   const _LegalLinks();
   @override
   Widget build(BuildContext context) => Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-        TextButton(onPressed: () => context.push('/c/legal'), child: const Text('Terms', style: TextStyle(color: Color(0xFF7D8A96)))),
+        TextButton(onPressed: () => openUrl(webPage('/terms')), child: const Text('Terms', style: TextStyle(color: Color(0xFF7D8A96)))),
         const Text('·', style: TextStyle(color: Color(0xFF7D8A96))),
-        TextButton(onPressed: () => context.push('/c/legal'), child: const Text('Privacy', style: TextStyle(color: Color(0xFF7D8A96)))),
+        TextButton(onPressed: () => openUrl(webPage('/privacy')), child: const Text('Privacy', style: TextStyle(color: Color(0xFF7D8A96)))),
       ]);
 }
 
@@ -113,7 +112,7 @@ class LoginScreen extends ConsumerStatefulWidget {
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _phone = TextEditingController();
-  AppRole _role = AppRole.customer;
+  String _role = 'customer';
   DateTime? _lastSent;
   bool _tooSoon = false;
 
@@ -133,7 +132,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     }
     _lastSent = now;
     setState(() => _tooSoon = false);
-    ref.read(appProvider.notifier).requestOtp(_role, '+91${_phone.text}');
+    ref.read(sessionProvider.notifier).requestOtp(_role, '+91${_phone.text}');
     context.push('/otp');
   }
 
@@ -141,7 +140,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         padding: const EdgeInsets.all(6),
         decoration: BoxDecoration(color: const Color(0xFF151D25), borderRadius: BorderRadius.circular(40)),
         child: Row(children: [
-          for (final (r, label) in const [(AppRole.customer, 'I need water'), (AppRole.partner, 'I deliver water')])
+          for (final (r, label) in const [('customer', 'I need water'), ('partner', 'I deliver water')])
             Expanded(
               child: GestureDetector(
                 onTap: () => setState(() => _role = r),
@@ -160,7 +159,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final customer = _role == AppRole.customer;
+    final customer = _role == 'customer';
     return _AuthBackground(
       child: LayoutBuilder(
         builder: (context, box) => SingleChildScrollView(
@@ -249,8 +248,10 @@ class OtpScreen extends ConsumerStatefulWidget {
 
 class _OtpScreenState extends ConsumerState<OtpScreen> {
   static const _len = 4;
-  /// Test build: the OTP is always 1234 (no SMS yet).
+  /// Test build: the OTP is always 1234 (no SMS yet). A store build passes
+  /// --dart-define=SHOW_TEST_CODE=false so the shortcut is not shown.
   static const _demoCode = '1234';
+  static const _showTestCode = bool.fromEnvironment('SHOW_TEST_CODE', defaultValue: true);
   String _code = '';
   bool _wrong = false;
   Timer? _timer;
@@ -288,7 +289,7 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
 
   Future<void> _verify() async {
     setState(() => _busy = true);
-    final (err, isNew) = await ref.read(appProvider.notifier).verifyOtp(_code);
+    final (err, next) = await ref.read(sessionProvider.notifier).verifyOtp(_code);
     if (!mounted) return;
     setState(() {
       _busy = false;
@@ -296,9 +297,7 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
       if (err != null) _error = err;
     });
     if (err != null) return;
-    final s = ref.read(appProvider);
-    final partnerSetup = ref.read(appProvider.notifier).needsPartnerSetup;
-    context.go(s.role == AppRole.partner ? (partnerSetup ? '/p/setup' : '/p/today') : (isNew || s.address == null ? '/setup' : '/c/home'));
+    context.go(next);
   }
 
 
@@ -321,7 +320,7 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final s = ref.watch(appProvider);
+    final s = ref.watch(sessionProvider);
     final phone = s.phone.startsWith('+91') ? '+91 ${s.phone.substring(3)}' : s.phone;
     return _AuthBackground(
       child: ListView(padding: const EdgeInsets.fromLTRB(22, 22, 22, 8), children: [
@@ -369,18 +368,25 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
         const Gap(18),
         Row(children: [
           GestureDetector(
-            onTap: _wait > 0 ? null : () => setState(() => _wait = 30),
+            onTap: _wait > 0
+                ? null
+                : () {
+                    final st = ref.read(sessionProvider);
+                    ref.read(sessionProvider.notifier).requestOtp(st.role, st.phone);
+                    setState(() => _wait = 30);
+                  },
             child: Text(_wait > 0 ? 'Resend in 0:${_wait.toString().padLeft(2, '0')}' : 'Resend code',
                 style: TextStyle(fontSize: 16, color: _wait > 0 ? const Color(0xFF9AA8B4) : _teal, fontWeight: _wait > 0 ? FontWeight.w400 : FontWeight.w700)),
           ),
           const Spacer(),
-          GestureDetector(
-            onTap: () => setState(() {
-              _code = _demoCode;
-              _wrong = false;
-            }),
-            child: const Text('Fill test code 1234', style: TextStyle(fontSize: 16, color: _teal, fontWeight: FontWeight.w700)),
-          ),
+          if (_showTestCode)
+            GestureDetector(
+              onTap: () => setState(() {
+                _code = _demoCode;
+                _wrong = false;
+              }),
+              child: const Text('Fill test code 1234', style: TextStyle(fontSize: 16, color: _teal, fontWeight: FontWeight.w700)),
+            ),
         ]),
         const Gap(26),
         for (final row in const [
@@ -407,149 +413,6 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
         const Gap(4),
         const _LegalLinks(),
       ]),
-    );
-  }
-}
-
-// =====================================================================
-// 03 Delivery address (first time only)
-// =====================================================================
-class AddressSetupScreen extends ConsumerStatefulWidget {
-  const AddressSetupScreen({super.key});
-  @override
-  ConsumerState<AddressSetupScreen> createState() => _AddressSetupScreenState();
-}
-
-/// Address typed by hand. Matching with delivery partners uses the pincode.
-class _AddressSetupScreenState extends ConsumerState<AddressSetupScreen> {
-  late final _name = TextEditingController(text: ref.read(appProvider).name);
-  final _flat = TextEditingController();
-  final _street = TextEditingController();
-  final _area = TextEditingController();
-  final _city = TextEditingController();
-  final _pincode = TextEditingController();
-  final _landmark = TextEditingController();
-  int _floor = 0;
-  bool _saving = false;
-
-  @override
-  void dispose() {
-    for (final c in [_name, _flat, _street, _area, _city, _pincode, _landmark]) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
-  bool get _ready =>
-      _name.text.trim().length >= 2 &&
-      _flat.text.trim().isNotEmpty &&
-      _area.text.trim().isNotEmpty &&
-      _city.text.trim().isNotEmpty &&
-      RegExp(r'^[1-9]\d{5}$').hasMatch(_pincode.text.trim());
-
-  void _useServed(ServedArea a) => setState(() {
-        _area.text = a.name;
-        _city.text = a.city;
-        _pincode.text = a.pincode;
-      });
-
-  Future<void> _save() async {
-    setState(() => _saving = true);
-    final line1 = [_flat.text.trim(), _street.text.trim()].where((x) => x.isNotEmpty).join(', ');
-    final ok = await ref.read(appProvider.notifier).saveAddress(
-          Address(
-            label: 'Home',
-            line1: line1,
-            area: _area.text.trim(),
-            city: _city.text.trim(),
-            pincode: _pincode.text.trim(),
-            floor: _floor,
-            landmark: _landmark.text.trim().isEmpty ? null : _landmark.text.trim(),
-          ),
-          name: _name.text.trim(),
-        );
-    if (!mounted) return;
-    setState(() => _saving = false);
-    if (!ok) return;
-    if (context.canPop()) {
-      context.pop();
-    } else {
-      context.go('/c/home');
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.c;
-    final rules = ref.watch(rulesProvider);
-    final premium = rules.tierForFloor(_floor) == Tier.premium;
-    final served = ref.watch(servedAreasProvider);
-    InputDecoration d(String hint) => fieldDecoration(context, hint: hint);
-    return AppPage(
-      title: 'Where should we deliver?',
-      subtitle: 'Delivery partners who serve your pincode will show up',
-      showBack: context.canPop(),
-      bottom: FilledButton(
-        onPressed: _ready && !_saving ? _save : null,
-        child: Text(_saving ? 'Saving…' : 'Save and continue'),
-      ),
-      children: [
-        const FieldLabel('Your name', required: true),
-        TextField(controller: _name, decoration: d('Full name'), textCapitalization: TextCapitalization.words, onChanged: (_) => setState(() {})),
-        const FieldLabel('House / flat / building', required: true),
-        TextField(controller: _flat, decoration: d('e.g. B-402, Shanti Residency'), textCapitalization: TextCapitalization.words, onChanged: (_) => setState(() {})),
-        const FieldLabel('Street / society'),
-        TextField(controller: _street, decoration: d('Street or society name (optional)'), textCapitalization: TextCapitalization.words),
-        if (served.valueOrNull?.isNotEmpty == true) ...[
-          const FieldLabel('Areas where JalLink delivers'),
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            for (final a in served.requireValue)
-              ActionChip(
-                avatar: const Icon(Icons.local_shipping_outlined, size: 18),
-                label: Text('${a.name}, ${a.city} · ${a.pincode}'),
-                onPressed: () => _useServed(a),
-              ),
-          ]),
-          const Hint('Tap your area to fill it in, or type your own below.'),
-        ],
-        const FieldLabel('Area / locality', required: true),
-        TextField(controller: _area, decoration: d('e.g. Adajan'), textCapitalization: TextCapitalization.words, onChanged: (_) => setState(() {})),
-        const Gap(10),
-        Row(children: [
-          Expanded(
-            child: TextField(controller: _city, decoration: d('City'), textCapitalization: TextCapitalization.words, onChanged: (_) => setState(() {})),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: TextField(
-              controller: _pincode,
-              keyboardType: TextInputType.number,
-              maxLength: 6,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: d('Pincode').copyWith(counterText: ''),
-              onChanged: (_) => setState(() {}),
-            ),
-          ),
-        ]),
-        const FieldLabel('Landmark'),
-        TextField(controller: _landmark, decoration: d('Near… (optional)')),
-        const FieldLabel('Which floor?'),
-        ChoiceChips(labels: const ['Ground', '1st', '2nd', '3rd', '4th+'], selected: {_floor > 4 ? 4 : _floor}, onTap: (i) => setState(() => _floor = i)),
-        const Gap(14),
-        AppCard(
-          color: premium ? c.goldSoft : c.primarySoft,
-          child: Row(children: [
-            IconChip(Icons.water_drop_rounded, tone: premium ? Tone.gold : Tone.primary),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(premium ? 'Premium rates apply' : 'Standard rates apply', style: TextStyle(fontWeight: FontWeight.w600, color: c.text)),
-                Muted(premium ? 'From the ${rules.premiumFromFloor}nd floor up, carrying bottles costs a little more.' : 'Ground and 1st floor. Premium rates start from the 2nd floor.'),
-              ]),
-            ),
-          ]),
-        ),
-      ],
     );
   }
 }

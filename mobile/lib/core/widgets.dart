@@ -93,10 +93,13 @@ class AppPage extends StatelessWidget {
     this.padding,
     this.dark = false,
     this.trailing,
+    this.top,
   });
   final String? title, subtitle;
   final List<Widget> children;
   final Widget? bottom;
+  /// Fixed (non-scrolling) block above the list, e.g. a map that needs its own drag gestures.
+  final Widget? top;
   final bool showBack, dark;
   final EdgeInsets? padding;
   final Widget? trailing;
@@ -112,6 +115,7 @@ class AppPage extends StatelessWidget {
         ),
         clipBehavior: Clip.antiAlias,
         child: Column(children: [
+          if (top != null) top!,
           Expanded(
             child: ListView(
               padding: padding ?? const EdgeInsets.fromLTRB(16, 16, 16, 28),

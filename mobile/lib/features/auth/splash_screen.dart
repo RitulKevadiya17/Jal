@@ -6,7 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/theme.dart';
-import '../../data/app_state.dart';
+import '../../data/store.dart';
 
 /// Animated intro shown right after the native launch screen.
 ///
@@ -46,7 +46,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen> with TickerProvider
   @override
   void initState() {
     super.initState();
-    _resume = ref.read(appProvider.notifier).resumeSession();
+    _resume = ref.read(sessionProvider.notifier).resume();
     final reduceMotion = WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.disableAnimations;
     if (reduceMotion) {
       _story.value = 1;

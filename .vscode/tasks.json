@@ -220,6 +220,23 @@
         }
       },
       "problemMatcher": []
+    },
+    {
+      "label": "18. JalLink: backup branch backup-16-12",
+      "detail": "Copies the current main to branch backup-16-12 on GitHub",
+      "type": "shell",
+      "command": "& { git branch -f backup-16-12 main; git push origin backup-16-12; git ls-remote --heads origin } *>&1 | Tee-Object -FilePath ..\\backup-log.txt",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "shell": {
+          "executable": "powershell.exe",
+          "args": [
+            "-NoProfile",
+            "-Command"
+          ]
+        }
+      },
+      "problemMatcher": []
     }
   ]
 }

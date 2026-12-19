@@ -1,23 +1,53 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'api.dart';
-import 'app_state.dart';
-import 'models.dart';
+import 'json.dart';
 
 /// Read-only lists loaded from the server.
 
-/// Partners who deliver to the customer's pincode: (served, partners).
-final partnersNearbyProvider = FutureProvider.autoDispose<(bool, List<Partner>)>((ref) async {
-  final s = ref.watch(appProvider);
-  final j = await Api.instance.get('/partners?pincode=${s.address?.pincode ?? ''}') as Map<String, dynamic>;
-  return (j['served'] == true, [for (final p in (j['partners'] as List)) AppController.partnerFromJson(p as Map<String, dynamic>)]);
+// ---------------------------------------------------------------- suppliers
+/// Suppliers whose zone covers the customer's map pin.
+final suppliersProvider = FutureProvider.autoDispose<Json>((ref) async {
+  return (await Api.instance.get('/partners') as Map).cast<String, dynamic>();
 });
 
-/// One partner with their plan prices.
-final partnerDetailProvider = FutureProvider.autoDispose.family<(Partner, Map<Tier, List<PlanOption>>), String>((ref, id) async {
-  final j = await Api.instance.get('/partners/$id') as Map<String, dynamic>;
-  return (AppController.partnerFromJson(j['partner'] as Map<String, dynamic>), AppController.plansFromJson(j['plans'] as Map<String, dynamic>));
+/// One supplier with prices, offers, slots and pack sizes.
+final supplierProvider = FutureProvider.autoDispose.family<Json, String>((ref, id) async {
+  return (await Api.instance.get('/partners/$id') as Map).cast<String, dynamic>();
 });
+
+/// Orders, deliveries (with photo flag) and refunds.
+final historyProvider = FutureProvider.autoDispose<Json>((ref) async {
+  return (await Api.instance.get('/me/history') as Map).cast<String, dynamic>();
+});
+
+/// Leave-at-door photo (data URL).
+final deliveryPhotoProvider = FutureProvider.autoDispose.family<String, String>((ref, id) async {
+  final j = await Api.instance.get('/me/deliveries/$id/photo') as Map;
+  return '${j['photo']}';
+});
+
+/// Today's / next delivery handover: (4-digit code, QR text, date), or null when nothing is scheduled.
+final deliveryCodeProvider = FutureProvider.autoDispose<(String, String, String)?>((ref) async {
+  final j = await Api.instance.get('/me/delivery-code', quiet: true) as Map<String, dynamic>;
+  return j['code'] == null ? null : ('${j['code']}', '${j['qr']}', '${j['date'] ?? ''}');
+});
+
+/// Notifications: (title, body, date).
+final notificationsProvider = FutureProvider.autoDispose<List<(String, String, String)>>((ref) async {
+  final rows = await Api.instance.get('/notifications') as List;
+  return [for (final n in rows) ('${n['title']}', '${n['body']}', '${n['sent_at']}'.length >= 10 ? '${n['sent_at']}'.substring(0, 10) : '')];
+});
+
+// ---------------------------------------------------------------- business directory
+class Business {
+  const Business({required this.id, required this.name, required this.category, required this.rating, required this.ratingCount, this.km, this.phone = '', this.whatsapp = ''});
+  final String id, name, category, phone, whatsapp;
+  final double rating;
+  final double? km;
+  final int ratingCount;
+}
 
 /// Business categories: (name, iconKey, colour, id).
 const _catColors = [0xFFF97316, 0xFF16A34A, 0xFFE11D48, 0xFF0EA5E9, 0xFF8B5CF6, 0xFF7C3AED, 0xFF2563EB, 0xFFF97316, 0xFF16A34A, 0xFFDC2626, 0xFFDB2777, 0xFF2563EB, 0xFF9333EA, 0xFF7C3AED, 0xFF0EA5E9, 0xFF4F46E5];
@@ -31,7 +61,7 @@ final businessCategoriesProvider = FutureProvider<List<(String, String, int, int
         _title('${rows[i]['name']}'),
         _iconMap['${rows[i]['icon']}'] ?? '${rows[i]['icon']}',
         _catColors[i % _catColors.length],
-        rows[i]['id'] as int,
+        (rows[i]['id'] as num).toInt(),
       ),
   ];
 });
@@ -49,47 +79,51 @@ final businessListProvider = FutureProvider.autoDispose.family<List<Business>, S
     final cat = cats.where((c) => c.$1.toLowerCase() == query.toLowerCase()).firstOrNull;
     path = '/business?category=${cat?.$4 ?? 0}';
   }
-  final rows = await Api.instance.get(path) as List;
+  final rows = (await Api.instance.get(path) as List).cast<Map>();
   return [
-    for (final b in rows)
-      Business(id: '${b['id']}', name: '${b['name']}', category: _title('${b['category']}'), rating: (b['rating'] as num).toDouble(),
-          ratingCount: b['ratingCount'] as int, km: (b['km'] as num).toDouble()),
+    for (final r in rows)
+      () {
+        final b = r.cast<String, dynamic>();
+        return Business(
+            id: b.s('id'), name: b.s('name'), category: _title(b.s('category')), rating: b.d('rating'), ratingCount: b.i('ratingCount'),
+            km: b.dOrNull('km'), phone: b.s('phone'), whatsapp: b.s('whatsapp'));
+      }(),
   ];
 });
 
 /// Business details: (business, description, address, hours lines, phone).
 final businessDetailProvider = FutureProvider.autoDispose.family<(Business, String, String, String, String), String>((ref, id) async {
-  final j = await Api.instance.get('/business/$id') as Map<String, dynamic>;
-  final hours = [for (final h in (j['hours'] as List)) '${h['days']}: ${h['open']} - ${h['close']}'].join('\n');
+  final j = (await Api.instance.get('/business/$id') as Map).cast<String, dynamic>();
+  final hours = [for (final h in j.l('hours')) '${h['days']}: ${h['open']} - ${h['close']}'].join('\n');
+  final phone = j.s('phone').replaceFirst('+91', '');
   return (
-    Business(id: '${j['id']}', name: '${j['name']}', category: _title('${j['category']}'), rating: (j['rating'] as num? ?? 0).toDouble(), ratingCount: j['ratingCount'] as int? ?? 0, km: 0),
-    '${j['description'] ?? ''}',
-    '${j['address'] ?? ''}',
+    Business(id: j.s('id'), name: j.s('name'), category: _title(j.s('category')), rating: j.d('rating'), ratingCount: j.i('ratingCount'), phone: phone,
+        whatsapp: j.s('whatsapp', phone).replaceFirst('+91', '')),
+    j.s('description'),
+    j.s('address'),
     hours,
-    '${j['phone'] ?? ''}'.replaceFirst('+91', ''),
+    phone,
   );
 });
 
-/// Notifications list.
-final notificationsProvider = FutureProvider.autoDispose<List<(String, String, String)>>((ref) async {
-  final rows = await Api.instance.get('/notifications') as List;
-  return [for (final n in rows) ('${n['title']}', '${n['body']}', '${n['sent_at']}'.substring(0, 10))];
-});
-
-/// An area where at least one delivery partner delivers (added by partners).
-class ServedArea {
-  const ServedArea(this.name, this.city, this.pincode, this.partners);
-  final String name, city, pincode;
-  final int partners;
+// ---------------------------------------------------------------- links
+Future<void> openUrl(String url) async {
+  final ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+  if (!ok) showAppMessage('Could not open $url');
 }
 
-final servedAreasProvider = FutureProvider.autoDispose<List<ServedArea>>((ref) async {
-  final rows = await Api.instance.get('/areas', quiet: true) as List;
-  return [for (final r in rows) ServedArea('${r['name']}', '${r['city']}', '${r['pincode']}', r['partners'] as int)];
-});
+Future<void> callPhone(String phone) async {
+  final digits = phone.replaceAll(RegExp(r'[^0-9+]'), '');
+  if (digits.isEmpty) return showAppMessage('No phone number');
+  await openUrl('tel:${digits.startsWith('+') ? digits : '+91$digits'}');
+}
 
-/// Today's / next delivery handover: (4-digit code, QR text), or null when nothing is scheduled.
-final deliveryCodeProvider = FutureProvider.autoDispose<(String, String)?>((ref) async {
-  final j = await Api.instance.get('/me/delivery-code', quiet: true) as Map<String, dynamic>;
-  return j['code'] == null ? null : ('${j['code']}', '${j['qr']}');
-});
+Future<void> openWhatsApp(String phone, [String text = '']) async {
+  final digits = phone.replaceAll(RegExp(r'[^0-9]'), '');
+  if (digits.isEmpty && text.isEmpty) return showAppMessage('No WhatsApp number');
+  if (digits.isEmpty) return openUrl('https://wa.me/?text=${Uri.encodeComponent(text)}');
+  await openUrl('https://wa.me/${digits.length == 10 ? '91$digits' : digits}${text.isEmpty ? '' : '?text=${Uri.encodeComponent(text)}'}');
+}
+
+/// Privacy policy, terms and the account-deletion page live on the server (also linked from the Play listing).
+String webPage(String path) => '$apiUrl$path';
