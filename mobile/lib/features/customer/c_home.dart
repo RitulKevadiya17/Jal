@@ -40,7 +40,7 @@ class CustomerHome extends ConsumerWidget {
         Text(name.isEmpty ? 'Hello' : 'Hello, ${name.split(' ').first}', style: sora(24, color: Colors.white)),
         if (me.m('address') != null)
           InkWell(
-            onTap: () => context.push('/address'),
+            onTap: () => context.push('/addresses'),
             child: Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Row(children: [

@@ -36,7 +36,7 @@ class AccountTab extends ConsumerWidget {
           ),
           const Gap(14),
           ListGroup(children: [
-            RowTile(icon: Icons.location_on_outlined, title: 'My address', subtitle: me.m('address')?.s('text'), onTap: () => context.push('/address')),
+            RowTile(icon: Icons.location_on_outlined, title: 'My addresses', subtitle: me.m('address') == null ? null : '${me.m('address')!.s('label')}: ${me.m('address')!.s('text')}', onTap: () => context.push('/addresses')),
             RowTile(icon: Icons.receipt_long_rounded, title: 'Orders, deliveries and refunds', onTap: () => context.push('/c/history')),
             RowTile(icon: Icons.notifications_none_rounded, title: 'Notifications', onTap: () => context.push('/c/notifications')),
           ]),

@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:latlong2/latlong.dart';
 
-import '../features/auth/address_screen.dart';
+import '../features/address/address_flow.dart';
 import '../features/auth/auth_screens.dart';
 import '../features/auth/splash_screen.dart';
 import '../features/customer/business_screens.dart';
@@ -40,7 +41,11 @@ final routerProvider = Provider<GoRouter>((ref) {
         ),
       ),
       r('/otp', (_) => const OtpScreen()),
-      r('/address', (s) => AddressScreen(first: s.uri.queryParameters['first'] == '1')),
+      r('/address', (s) => AddressMapScreen(first: s.uri.queryParameters['first'] == '1')),
+      r('/address/edit', (s) => AddressMapScreen(editing: s.extra is Map ? (s.extra! as Map).cast<String, dynamic>() : null)),
+      r('/address/search', (s) => PlaceSearchScreen(near: s.extra is LatLng ? s.extra! as LatLng : null)),
+      r('/address/details', (s) => AddressDetailsScreen(draft: s.extra is AddressDraft ? s.extra! as AddressDraft : const AddressDraft(point: LatLng(22.5, 79)))),
+      r('/addresses', (_) => const AddressesScreen()),
       r('/delete-account', (_) => const DeleteAccountScreen()),
       r('/p/setup', (_) => const PartnerSetupScreen()),
 

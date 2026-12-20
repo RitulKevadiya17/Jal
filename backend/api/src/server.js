@@ -619,6 +619,18 @@ route('PUT', '/me/profile', 'customer', async ({ who, body }) => {
 });
 
 // Address = a map pin (lat/lng from GPS or a dragged pin) + what GPS can't know.
+// ---------------------------------------------------------------- addresses (several saved: Home, Work, Other…)
+// The DEFAULT address is the one deliveries and supplier matching use. A running plan or a request
+// waiting for a supplier keeps its address: you cannot switch away from it until that ends.
+const addrText = (a) => [a.line1, a.society, a.line2, [a.city, a.pincode].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+const liveOnAddress = (t, uid, addressId) => t.one(`SELECT
+    (SELECT count(*)::int FROM subscriptions WHERE user_id = $1 AND address_id = $2 AND status IN ('active','paused','pending_payment','queued')) AS plans,
+    (SELECT count(*)::int FROM partner_connections WHERE user_id = $1 AND address_id = $2 AND status = 'requested') AS requests`, [uid, addressId]);
+const cleanLabel = (v) => {
+  const l = String(v || 'Home').trim().slice(0, 20);
+  return l || 'Home';
+};
+
 route('POST', '/me/address', 'customer', async ({ who, body }) => {
   const line1 = String(body.line1 || '').trim();
   const society = String(body.society || '').trim();
@@ -632,25 +644,72 @@ route('POST', '/me/address', 'customer', async ({ who, body }) => {
   if (!city) throw bad('city_required', 'Enter your city');
   if (pincode && !/^[1-9]\d{5}$/.test(pincode)) throw bad('pincode', 'Pincode must be 6 digits');
   const floor = Math.min(60, Math.max(0, Number(body.floor) || 0));
+  const vals = [line1, society || null, area, city, pincode || null, String(body.landmark || '').trim() || null, floor, !!body.hasLift, !!body.leaveAtDoor,
+    String(body.note || '').trim() || null, lat, lng, Number(body.accuracyM) || null, cleanLabel(body.label)];
+  let notice = null;
   await db.tx(async (t) => {
     if (body.name) await t.query('UPDATE users SET full_name = $2 WHERE id = $1', [who.uid, String(body.name).trim()]);
-    const live = await t.one(`SELECT 1 FROM subscriptions s JOIN addresses a ON a.id = s.address_id WHERE s.user_id = $1 AND a.is_default
-                              AND s.status IN ('active','paused','pending_payment','queued')`, [who.uid]);
-    if (live && body.replace !== true) {
-      // same home, details only: update in place so the running plan keeps its address
+    let id = body.id ? String(body.id) : null;
+    if (!id && body.replace !== true) {
+      // older app versions send no id: they mean "my (default) address"
+      const cur = await defaultAddress(t, who.uid);
+      if (cur && body.newAddress !== true) id = cur.id;
+    }
+    if (id) {
+      const own = await t.one('SELECT id FROM addresses WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL', [id, who.uid]);
+      if (!own) throw notFound('Address not found');
       await t.query(`UPDATE addresses SET line1=$2, society=$3, line2=$4, city=$5, pincode=$6, landmark=$7, floor=$8, has_lift=$9, leave_at_door=$10,
-        delivery_note=$11, lat=$12, lng=$13, accuracy_m=$14, label=$15 WHERE user_id = $1 AND is_default AND deleted_at IS NULL`,
-      [who.uid, line1, society || null, area, city, pincode || null, String(body.landmark || '').trim() || null, floor, !!body.hasLift, !!body.leaveAtDoor,
-        String(body.note || '').trim() || null, lat, lng, Number(body.accuracyM) || null, String(body.label || 'Home').slice(0, 20)]);
+        delivery_note=$11, lat=$12, lng=$13, accuracy_m=$14, label=$15 WHERE id = $1`, [own.id, ...vals]);
       return;
     }
-    await t.query(`UPDATE addresses SET is_default = false WHERE user_id = $1 AND is_default`, [who.uid]);
-    await t.query(`INSERT INTO addresses(user_id, label, line1, society, line2, landmark, city, pincode, lat, lng, accuracy_m, floor, has_lift, leave_at_door, delivery_note, is_default)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,true)`,
-    [who.uid, String(body.label || 'Home').slice(0, 20), line1, society || null, area, String(body.landmark || '').trim() || null, city, pincode || null,
-      lat, lng, Number(body.accuracyM) || null, floor, !!body.hasLift, !!body.leaveAtDoor, String(body.note || '').trim() || null]);
+    // a new address: it becomes the delivery address unless a plan or request is running on the current one
+    const cur = await defaultAddress(t, who.uid);
+    const busy = cur ? await liveOnAddress(t, who.uid, cur.id) : { plans: 0, requests: 0 };
+    const makeDefault = body.makeDefault !== false && !(busy.plans || busy.requests);
+    if (makeDefault) await t.query(`UPDATE addresses SET is_default = false WHERE user_id = $1 AND is_default`, [who.uid]);
+    else if (busy.plans || busy.requests) notice = 'Saved. Deliveries stay at your current address while its plan is running.';
+    await t.query(`INSERT INTO addresses(line1, society, line2, city, pincode, landmark, floor, has_lift, leave_at_door, delivery_note, lat, lng, accuracy_m, label, user_id, is_default)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`, [...vals, who.uid, makeDefault || !cur]);
+  });
+  const st = await customerState(who.uid);
+  return notice ? { ...st, notice } : st;
+});
+
+route('GET', '/me/addresses', 'customer', async ({ who }) => {
+  const rows = await db.many(`SELECT * FROM addresses WHERE user_id = $1 AND deleted_at IS NULL ORDER BY is_default DESC, created_at`, [who.uid]);
+  return Promise.all(rows.map(async (a) => {
+    const served = a.lat == null ? [] : await zonesForPoint(db, a.lat, a.lng);
+    const live = await liveOnAddress(db, who.uid, a.id);
+    return { id: a.id, label: a.label, isDefault: a.is_default, text: addrText(a), line1: a.line1, society: a.society, area: a.line2, city: a.city,
+      pincode: a.pincode, landmark: a.landmark, floor: a.floor, hasLift: a.has_lift, leaveAtDoor: a.leave_at_door, lat: a.lat, lng: a.lng,
+      needsPin: a.lat == null, suppliers: served.length, hasPlan: live.plans > 0 || live.requests > 0 };
+  }));
+});
+
+route('POST', '/me/addresses/:id/select', 'customer', async ({ who, params }) => {
+  await db.tx(async (t) => {
+    const a = await t.one('SELECT * FROM addresses WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL', [params.id, who.uid]);
+    if (!a) throw notFound('Address not found');
+    if (a.is_default) return;
+    const cur = await defaultAddress(t, who.uid);
+    if (cur) {
+      const busy = await liveOnAddress(t, who.uid, cur.id);
+      if (busy.plans || busy.requests) throw bad('plan_running', `Your plan delivers to ${cur.label}. Cancel it (or wait for it to end) before switching address.`);
+    }
+    await t.query('UPDATE addresses SET is_default = false WHERE user_id = $1 AND is_default', [who.uid]);
+    await t.query('UPDATE addresses SET is_default = true WHERE id = $1', [a.id]);
   });
   return customerState(who.uid);
+});
+
+route('POST', '/me/addresses/:id/remove', 'customer', async ({ who, params }) => {
+  const a = await db.one('SELECT * FROM addresses WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL', [params.id, who.uid]);
+  if (!a) throw notFound('Address not found');
+  const live = await liveOnAddress(db, who.uid, a.id);
+  if (live.plans || live.requests) throw bad('plan_running', 'A plan delivers to this address. Cancel it first.');
+  if (a.is_default) throw bad('is_default', 'Choose another delivery address first, then remove this one.');
+  await db.query('UPDATE addresses SET deleted_at = now() WHERE id = $1', [a.id]);
+  return { ok: true };
 });
 
 route('GET', '/partners', 'customer', async ({ who }) => {
@@ -998,7 +1057,7 @@ function fromNominatim(j) {
     society,
     road: clean(a.road || a.pedestrian || a.street),
     area: clean(a.suburb || a.neighbourhood || a.quarter || a.city_district || a.hamlet || a.village),
-    city: clean(a.city || a.town || a.municipality || a.village || a.county || a.state_district),
+    city: clean(a.city || a.town || a.municipality || (a.state_district || '').replace(/ district$/i, '') || a.village || a.county).replace(/ (taluka|tehsil)$/i, ''),
     state: clean(a.state),
     pincode: /^\d{6}$/.test(clean(a.postcode).replace(/\s/g, '')) ? clean(a.postcode).replace(/\s/g, '') : '',
   };
@@ -1051,12 +1110,61 @@ async function reverseGeocode(lat, lng) {
 route('GET', '/geo/reverse', 'any', async ({ query }) => {
   const lat = Number(query.lat), lng = Number(query.lng);
   if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180) || (lat === 0 && lng === 0)) throw bad('pin', 'Bad map position');
+  const suppliers = (await zonesForPoint(db, lat, lng)).length; // how many suppliers deliver to this pin
   try {
-    return await reverseGeocode(lat, lng);
+    return { ...(await reverseGeocode(lat, lng)), suppliers };
   } catch (e) {
     console.error('reverse geocode failed', e.message);
-    return { society: '', road: '', area: '', city: '', state: '', pincode: '', label: '', source: 'none' };
+    return { society: '', road: '', area: '', city: '', state: '', pincode: '', label: '', source: 'none', suppliers };
   }
+});
+
+// Search a place by name (area, street, society). Searched when the person presses Search, never on each
+// key press (OpenStreetMap's rules forbid search-as-you-type). Results near the given point come first.
+const searchCache = new Map();
+route('GET', '/geo/search', 'any', async ({ query }) => {
+  const q = String(query.q || '').trim().slice(0, 120);
+  if (q.length < 3) throw bad('query', 'Type at least 3 letters');
+  const nearLat = Number(query.lat), nearLng = Number(query.lng);
+  const near = isFinite(nearLat) && isFinite(nearLng) && (nearLat || nearLng);
+  const key = `${q.toLowerCase()}|${near ? nearLat.toFixed(2) + ',' + nearLng.toFixed(2) : ''}`;
+  const hit = searchCache.get(key);
+  if (hit && Date.now() - hit.at < GEO_TTL) return hit.value;
+  let results = [];
+  try {
+    const gkey = process.env.GOOGLE_MAPS_KEY;
+    if (gkey) {
+      const bounds = near ? `&bounds=${nearLat - 0.3},${nearLng - 0.3}|${nearLat + 0.3},${nearLng + 0.3}` : '';
+      const r = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(q)}&region=in&components=country:IN&language=en${bounds}&key=${encodeURIComponent(gkey)}`,
+        { signal: AbortSignal.timeout(8000) });
+      const j = await r.json();
+      results = (j.results || []).slice(0, 6).map((x) => {
+        const parts = x.formatted_address.split(', ');
+        return { title: parts[0], subtitle: parts.slice(1).join(', '), lat: x.geometry.location.lat, lng: x.geometry.location.lng };
+      });
+    } else {
+      const wait = nominatimNext - Date.now();
+      nominatimNext = Math.max(Date.now(), nominatimNext) + 1100;
+      if (wait > 0) await new Promise((res) => setTimeout(res, wait));
+      const box = near ? `&viewbox=${nearLng - 0.3},${nearLat + 0.3},${nearLng + 0.3},${nearLat - 0.3}` : '';
+      const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(q)}&countrycodes=in&addressdetails=1&limit=6&accept-language=en${box}`,
+        { headers: { 'User-Agent': 'JalLink/0.2 (water delivery app; https://github.com/RitulKevadiya17/Jal)' }, signal: AbortSignal.timeout(8000) });
+      if (!r.ok) throw new Error('nominatim ' + r.status);
+      results = (await r.json()).map((x) => {
+        const a = fromNominatim(x);
+        const title = clean(x.name) || a.society || a.road || a.area || a.city;
+        const subtitle = [a.road, a.area, a.city, a.pincode].filter(Boolean).filter((v) => v !== title).join(', ');
+        return { title, subtitle, lat: Number(x.lat), lng: Number(x.lon) };
+      }).filter((x) => x.title);
+    }
+  } catch (e) {
+    console.error('place search failed', e.message);
+    return { results: [], error: 'Search is not available right now. Move the map to your building instead.' };
+  }
+  const value = { results };
+  if (searchCache.size > 2000) searchCache.delete(searchCache.keys().next().value);
+  searchCache.set(key, { at: Date.now(), value });
+  return value;
 });
 
 route('GET', '/areas', 'any', async () => {

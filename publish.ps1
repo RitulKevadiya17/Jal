@@ -8,7 +8,7 @@ if (-not (git config user.email)) {
   git config user.email "RitulKevadiya17@users.noreply.github.com"
 }
 git add -A
-git commit -m "Address auto-fill from map pin (server reverse geocoding: Google if key set, else OpenStreetMap); lighter Android build settings; camera and link plugins switched off for laptop build test" 2>$null
+git commit -m "Address flow like food apps: full-screen map with pin, place search, complete-address screen with from-map fields, several saved addresses (Home/Work/Other) with supplier counts" 2>$null
 if ($LASTEXITCODE -ne 0) { Write-Host "(nothing new to commit)" }
 $ErrorActionPreference = "Continue"
 git remote remove origin 2>$null
