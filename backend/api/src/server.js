@@ -982,6 +982,83 @@ route('GET', '/notifications', null, async ({ who }) => {
 
 // ================================================================= SERVED ZONES
 // Zones where at least one active supplier delivers (shown on the customer's map).
+// ================================================================= ADDRESS FROM MAP PIN (reverse geocoding)
+// The app sends the pin; we return area / city / pincode (and road, building or society when known).
+// Provider: Google Geocoding when GOOGLE_MAPS_KEY is set (best data, paid after the free credit),
+// otherwise OpenStreetMap Nominatim (free, fair use: max 1 request a second, results cached).
+const geoCache = new Map(); // "lat,lng" rounded to ~10 m -> { at, value }
+const GEO_TTL = 30 * 24 * 3600e3;
+let nominatimNext = 0; // earliest time for the next Nominatim call (1 per second)
+const clean = (v) => (v == null ? '' : String(v).trim());
+function fromNominatim(j) {
+  const a = j.address || {};
+  const society = clean(a.building || a.residential || a.apartments || a.house_name || a.amenity || a.commercial
+    || (['building', 'residential', 'apartments', 'house'].includes(j.type) || j.category === 'building' ? j.name : ''));
+  return {
+    society,
+    road: clean(a.road || a.pedestrian || a.street),
+    area: clean(a.suburb || a.neighbourhood || a.quarter || a.city_district || a.hamlet || a.village),
+    city: clean(a.city || a.town || a.municipality || a.village || a.county || a.state_district),
+    state: clean(a.state),
+    pincode: /^\d{6}$/.test(clean(a.postcode).replace(/\s/g, '')) ? clean(a.postcode).replace(/\s/g, '') : '',
+  };
+}
+function fromGoogle(j) {
+  const r = (j.results || [])[0];
+  if (!r) return null;
+  const pick = (...types) => {
+    for (const res of j.results.slice(0, 4)) for (const t of types) {
+      const c = (res.address_components || []).find((x) => x.types.includes(t));
+      if (c) return c.long_name;
+    }
+    return '';
+  };
+  return {
+    society: clean(pick('premise', 'subpremise', 'establishment', 'point_of_interest')),
+    road: clean(pick('route')),
+    area: clean(pick('sublocality_level_2', 'sublocality_level_1', 'sublocality', 'neighborhood')),
+    city: clean(pick('locality', 'administrative_area_level_3', 'administrative_area_level_2')),
+    state: clean(pick('administrative_area_level_1')),
+    pincode: clean(pick('postal_code')),
+  };
+}
+async function reverseGeocode(lat, lng) {
+  const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
+  const hit = geoCache.get(key);
+  if (hit && Date.now() - hit.at < GEO_TTL) return hit.value;
+  let value = null;
+  const gkey = process.env.GOOGLE_MAPS_KEY;
+  if (gkey) {
+    const r = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&language=en&region=in&key=${encodeURIComponent(gkey)}`,
+      { signal: AbortSignal.timeout(8000) });
+    const j = await r.json();
+    if (j.status === 'OK') value = { ...fromGoogle(j), source: 'google' };
+  }
+  if (!value) {
+    const wait = nominatimNext - Date.now();
+    nominatimNext = Math.max(Date.now(), nominatimNext) + 1100;
+    if (wait > 0) await new Promise((res) => setTimeout(res, wait));
+    const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1&accept-language=en`,
+      { headers: { 'User-Agent': 'JalLink/0.2 (water delivery app; https://github.com/RitulKevadiya17/Jal)' }, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) throw new Error('nominatim ' + r.status);
+    value = { ...fromNominatim(await r.json()), source: 'openstreetmap' };
+  }
+  value.label = [value.society, value.road, value.area, value.city, value.pincode].filter(Boolean).filter((x, i, all) => all.indexOf(x) === i).join(', ');
+  if (geoCache.size > 5000) geoCache.delete(geoCache.keys().next().value);
+  geoCache.set(key, { at: Date.now(), value });
+  return value;
+}
+route('GET', '/geo/reverse', 'any', async ({ query }) => {
+  const lat = Number(query.lat), lng = Number(query.lng);
+  if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180) || (lat === 0 && lng === 0)) throw bad('pin', 'Bad map position');
+  try {
+    return await reverseGeocode(lat, lng);
+  } catch (e) {
+    console.error('reverse geocode failed', e.message);
+    return { society: '', road: '', area: '', city: '', state: '', pincode: '', label: '', source: 'none' };
+  }
+});
+
 route('GET', '/areas', 'any', async () => {
   const rows = await db.many(`SELECT a.id, a.name, a.center_lat, a.center_lng, a.radius_m, p.business_name
     FROM partner_service_areas a JOIN partners p ON p.id = a.partner_id
@@ -1491,7 +1568,7 @@ const page = (title, html) => ({ __html: `<!DOCTYPE html><html lang="en"><head><
 route('GET', '/privacy', null, async () => page('Privacy policy', `<h1>JalLink privacy policy</h1><p class="muted">Last updated 19 December 2026</p>
 <p>JalLink connects customers with local water-jar suppliers. This page explains what we collect and why.</p>
 <h2>What we collect</h2><ul><li><b>Phone number</b>, to log you in with a one-time code.</li><li><b>Name and delivery address</b>, including the map pin you place, floor, lift and landmark, so the supplier can deliver.</li>
-<li><b>Location</b>, only when you tap “Use my location” while placing your pin. We never track location in the background.</li>
+<li><b>Location</b>, only when you tap “Use my location” while placing your pin. We never track location in the background. To fill in your area, city and pincode, the pin’s position is sent from our server to a map service (OpenStreetMap, or Google Maps if enabled); no name or phone number is sent with it.</li>
 <li><b>Orders, deliveries and payments</b>: plan, jars, amounts, refunds. Card and UPI details are handled by our payment partner, not stored by JalLink.</li>
 <li><b>Delivery photos</b>, only if you choose “Leave at door”.</li><li><b>For suppliers and riders</b>: business name, zones, prices, bank details for payouts, and delivery records.</li></ul>
 <h2>Who sees it</h2><p>Your supplier and their rider see your name, address and delivery notes for the deliveries they make. We do not sell your data or use it for advertising.</p>

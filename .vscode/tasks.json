@@ -129,7 +129,7 @@
       "label": "12. JalLink: run ONLINE on phone",
       "detail": "Release build that talks to the server in mobile/api_url.txt",
       "type": "shell",
-      "command": "$u = (Get-Content -Raw api_url.txt).Trim(); flutter run --release --dart-define=API_URL=$u",
+      "command": "$u = (Get-Content -Raw api_url.txt).Trim(); flutter build apk --release --target-platform android-arm64 --dart-define=API_URL=$u *>&1 | Tee-Object -FilePath ..\\phone-build-log.txt; if (Test-Path build\\app\\outputs\\flutter-apk\\app-release.apk) { adb install -r build\\app\\outputs\\flutter-apk\\app-release.apk *>&1 | Tee-Object -Append -FilePath ..\\phone-build-log.txt; adb shell monkey -p in.jallink.jallink 1 }",
       "options": {
         "cwd": "${workspaceFolder}/mobile",
         "shell": {

@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:image_picker/image_picker.dart';
+// OFF import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../../core/format.dart';
@@ -275,11 +275,8 @@ class _StopScreenState extends ConsumerState<StopScreen> {
   }
 
   Future<void> _photo() async {
-    final x = await ImagePicker().pickImage(source: ImageSource.camera, maxWidth: 1024, maxHeight: 1024, imageQuality: 60);
-    if (x == null) return;
-    final bytes = await x.readAsBytes();
-    if (bytes.length > 390000) return setState(() => _error = 'Photo too large. Try again a little further away.');
-    await _deliver({'photo': 'data:image/jpeg;base64,${base64Encode(bytes)}'});
+    // TEST build: the camera plugin is switched off.
+    setState(() => _error = 'Door photo is off in this test build. Use the customer\'s code.');
   }
 
   @override

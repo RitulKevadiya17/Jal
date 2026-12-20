@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:flutter/services.dart';
+// OFF import 'package:url_launcher/url_launcher.dart';
 
 import 'api.dart';
 import 'json.dart';
@@ -108,8 +109,9 @@ final businessDetailProvider = FutureProvider.autoDispose.family<(Business, Stri
 
 // ---------------------------------------------------------------- links
 Future<void> openUrl(String url) async {
-  final ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
-  if (!ok) showAppMessage('Could not open $url');
+  // TEST build: the link plugin is switched off, so the link is copied instead.
+  await Clipboard.setData(ClipboardData(text: url));
+  showAppMessage('Copied: $url');
 }
 
 Future<void> callPhone(String phone) async {

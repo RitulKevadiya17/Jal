@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -6,6 +8,7 @@ import 'package:latlong2/latlong.dart';
 import '../../core/map.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
+import '../../data/api.dart';
 import '../../data/json.dart';
 import '../../data/store.dart';
 
@@ -34,6 +37,55 @@ class _AddressScreenState extends ConsumerState<AddressScreen> {
   bool _moved = false;
   String? _error;
 
+  // Address from the pin (filled by our server). A field is filled only while it is empty
+  // or still holds the value we filled last time, so nothing the person typed is overwritten.
+  Timer? _lookup;
+  int _lookupSeq = 0;
+  bool _looking = false;
+  String _near = '';
+  final _auto = <TextEditingController, String>{};
+
+  void _pinMoved(LatLng p) {
+    _moved = true;
+    _lookup?.cancel();
+    _lookup = Timer(const Duration(milliseconds: 900), () => _fillFrom(p));
+  }
+
+  Future<void> _fillFrom(LatLng p) async {
+    double zoom = 0;
+    try {
+      zoom = _map.map.camera.zoom;
+    } catch (_) {}
+    if (zoom < 14) return; // still looking at the whole city
+    final seq = ++_lookupSeq;
+    setState(() => _looking = true);
+    try {
+      final j = await Api.instance.get('/geo/reverse?lat=${p.latitude.toStringAsFixed(6)}&lng=${p.longitude.toStringAsFixed(6)}', quiet: true) as Map;
+      if (!mounted || seq != _lookupSeq) return;
+      final g = j.cast<String, dynamic>();
+      setState(() {
+        _near = g.s('label');
+        _put(_society, g.s('society'));
+        _put(_area, g.s('area').isNotEmpty ? g.s('area') : g.s('road'));
+        _put(_city, g.s('city'));
+        _put(_pin, g.s('pincode'));
+      });
+    } catch (_) {
+      // no address found: the person types it, nothing else to do
+    } finally {
+      if (mounted && seq == _lookupSeq) setState(() => _looking = false);
+    }
+  }
+
+  void _put(TextEditingController c, String value) {
+    if (value.isEmpty) return;
+    final current = c.text.trim();
+    if (current.isEmpty || current == _auto[c]) {
+      c.text = value;
+      _auto[c] = value;
+    }
+  }
+
   LatLng? get _initial {
     final lat = _a.dOrNull('lat'), lng = _a.dOrNull('lng');
     return lat == null || lng == null ? null : LatLng(lat, lng);
@@ -41,6 +93,7 @@ class _AddressScreenState extends ConsumerState<AddressScreen> {
 
   @override
   void dispose() {
+    _lookup?.cancel();
     for (final c in [_name, _line1, _society, _area, _city, _pin, _landmark]) {
       c.dispose();
     }
@@ -93,13 +146,24 @@ class _AddressScreenState extends ConsumerState<AddressScreen> {
       ),
       top: Padding(
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-        child: PinMap(controller: _map, initial: _initial, height: 250, onMoved: (_) => _moved = true),
+        child: PinMap(controller: _map, initial: _initial, height: 250, onMoved: _pinMoved),
       ),
       children: [
         Builder(builder: (context) {
           final c = context.c;
           return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            const Hint('Tap the round button to use your location, then drag the map so the pin is on your building. Location is used only for this.'),
+            if (_looking)
+              const Hint('Finding the address…')
+            else if (_near.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Row(children: [
+                  Icon(Icons.place_outlined, size: 16, color: c.primary),
+                  const SizedBox(width: 6),
+                  Expanded(child: Text('Near: $_near', style: TextStyle(color: c.text, fontSize: 13, fontWeight: FontWeight.w600))),
+                ]),
+              ),
+            const Hint('Tap the round button to use your location, then drag the map so the pin is on your building. Area, city and pincode fill in by themselves; check them and add your flat number.'),
             if (hasPlan) const InfoBox('You have a running plan. You can fix details here. If you are moving to a new home, cancel the plan first.', tone: Tone.gold),
             if (widget.first || me.m('user')?.s('name').isEmpty == true) ...[
               const FieldLabel('Your name', required: true),

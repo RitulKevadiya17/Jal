@@ -17,11 +17,12 @@ dependencies:
   flutter_map: ^8.2.1
   latlong2: ^0.9.1
   # "Use my location" button only (foreground, asked on tap)
+  # TEST: switched off to check laptop freezing. Turn on again by removing the '# OFF ' marks.
   geolocator: ^14.0.2
   # Leave-at-door proof photo (camera)
-  image_picker: ^1.2.0
+  # OFF image_picker: ^1.2.0
   # Call / WhatsApp a business, open privacy and delete-account pages
-  url_launcher: ^6.3.2
+  # OFF url_launcher: ^6.3.2
 
 dev_dependencies:
   flutter_test:
