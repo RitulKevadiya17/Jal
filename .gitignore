@@ -27,3 +27,14 @@ local-server.txt
 local-app.txt
 
 phone-build-log.txt
+
+_to_delete/
+_v3_incoming.tgz
+
+# Logs written by the VS Code tasks, build caches, and the commit message file
+apk-log.txt
+publish-log.txt
+backup-log.txt
+local-app.txt
+mobile/android/.kotlin/
+commit-message.txt

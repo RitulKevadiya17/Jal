@@ -1,0 +1,31 @@
+{
+	email {{EMAIL}}
+	servers {
+		# Cloudflare sits in front: trust its addresses so the app sees the real visitor IP.
+		trusted_proxies static {{CF_IPS}}
+		client_ip_headers CF-Connecting-IP X-Forwarded-For
+	}
+}
+
+{{DOMAIN}}, www.{{DOMAIN}} {
+	encode gzip
+	request_body {
+		max_size 1MB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+		X-Frame-Options DENY
+		-Server
+	}
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Real-IP {client_ip}
+	}
+	log {
+		output file /var/log/caddy/jallink.log {
+			roll_size 20mb
+			roll_keep 5
+		}
+	}
+}

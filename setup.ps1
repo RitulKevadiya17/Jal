@@ -45,7 +45,7 @@ flutter doctor --android-licenses
 # ---------------------------------------------------------------- Project
 Step "Generating Android and iOS project files (keeps all JalLink code)"
 Push-Location $mobile
-flutter create --org in.jallink --project-name jallink --platforms android,ios .
+flutter create --org in.jallink --project-name jallink --platforms android .
 
 # Release builds need INTERNET (fonts now, API later). Debug builds already have it.
 $manifest = Join-Path $mobile "android\app\src\main\AndroidManifest.xml"

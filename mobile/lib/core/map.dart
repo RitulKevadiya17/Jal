@@ -1,92 +1,92 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:latlong2/latlong.dart';
+import 'package:latlong2/latlong.dart' show LatLng;
 
 import '../data/api.dart';
+import '../data/json.dart';
+import 'theme.dart';
+import 'i18n.dart';
 
-/// Map tiles. Testing: OpenStreetMap's free tiles (fine for a small closed test,
-/// not for a public launch). Before launch switch this one line to Google Maps or a
-/// paid tile service.
-const mapTileUrl = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-const mapAttribution = '© OpenStreetMap contributors';
+/// Map tiles. The server says which tile service to use (Admin → Settings → App map), so it can be
+/// switched at launch without a new app. OpenStreetMap's free tiles are the fallback, for testing only.
+String mapTileUrl = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+String mapAttribution = '© OpenStreetMap contributors';
+int mapMaxZoom = 19;
 
-/// Whole of India, used until the person taps "Use my location" or moves the map.
-const indiaCenter = LatLng(22.5, 79.0);
+/// Reads the tile settings when the app starts. Quiet and quick: on any problem the fallback stays.
+Future<void> loadMapTiles() async {
+  try {
+    final r = await api.get('/public/app').timeout(const Duration(seconds: 5));
+    final t = r.m('mapTiles');
+    final url = t?.sOrNull('url');
+    if (url != null && url.startsWith('https://') && url.contains('{z}') && url.contains('{x}') && url.contains('{y}')) mapTileUrl = url;
+    mapAttribution = t?.sOrNull('attribution') ?? mapAttribution;
+    final z = t?.iOrNull('maxZoom');
+    if (z != null && z >= 10 && z <= 22) mapMaxZoom = z;
+  } catch (_) {}
+}
 
-/// Asks for location only when the person taps the button (foreground, while using the app).
+/// Surat, the launch city. The map starts here until the person uses their location.
+const suratCenter = LatLng(21.1702, 72.8311);
+
+/// Asks for location only when the person taps the button (while using the app).
 Future<LatLng?> currentLocation() async {
   try {
     if (!await Geolocator.isLocationServiceEnabled()) {
-      showAppMessage('Turn on location in your phone settings, or move the map to your building.');
+      toast('Turn on location in your phone settings, or move the map to your building.');
       return null;
     }
     var perm = await Geolocator.checkPermission();
     if (perm == LocationPermission.denied) perm = await Geolocator.requestPermission();
     if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) {
-      showAppMessage('No problem: move the map so the pin sits on your building.');
+      toast('No problem: move the map so the pin sits on your building.');
       return null;
     }
     final p = await Geolocator.getCurrentPosition(locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 20)));
     return LatLng(p.latitude, p.longitude);
   } catch (_) {
-    showAppMessage('Could not get your location. Move the map so the pin sits on your building.');
+    toast('Could not get your location. Move the map so the pin sits on your building.');
     return null;
   }
 }
 
-/// A delivery zone drawn on the map.
-class ZoneCircle {
-  const ZoneCircle(this.center, this.radiusM, {this.color = const Color(0xFF1F63E6), this.label});
-  final LatLng center;
-  final double radiusM;
-  final Color color;
-  final String? label;
-}
-
-/// Map with a fixed pin in the middle: the person moves the map under the pin.
-/// Read the chosen point with [PinMapController.center].
-class PinMapController {
-  final map = MapController();
-  LatLng? _last;
-  LatLng get center {
-    try {
-      return map.camera.center;
-    } catch (_) {
-      return _last ?? indiaCenter;
-    }
+/// Location for a delivery mark: quiet, never asks twice, gives up fast.
+Future<LatLng?> quietLocation() async {
+  try {
+    final perm = await Geolocator.checkPermission();
+    if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) return null;
+    final p = await Geolocator.getCurrentPosition(locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 6)));
+    return LatLng(p.latitude, p.longitude);
+  } catch (_) {
+    return null;
   }
 }
 
-class PinMap extends StatefulWidget {
-  const PinMap({
-    super.key,
-    required this.controller,
-    this.initial,
-    this.zones = const [],
-    this.previewRadiusM,
-    this.dots = const [],
-    this.height = 300,
-    this.onMoved,
-    this.showPin = true,
-  });
-  final PinMapController controller;
-  final LatLng? initial;
-  final List<ZoneCircle> zones;
-  /// Draws a circle of this radius around the pin (zone editor).
-  final double? previewRadiusM;
-  /// Small dots, e.g. customers waiting outside the supplier's zones.
-  final List<(LatLng, int)> dots;
-  final double height;
-  final ValueChanged<LatLng>? onMoved;
-  final bool showPin;
+/// A delivery area drawn on the map.
+class AreaCircle {
+  const AreaCircle(this.center, this.radiusM);
+  final LatLng center;
+  final double radiusM;
+}
 
+/// Full map with a fixed pin in the middle: the person moves the map under the pin.
+class PinMap extends StatefulWidget {
+  const PinMap({super.key, required this.controller, this.initial, this.onMoved, this.circles = const [], this.previewRadiusM, this.showPin = true, this.locateBottom = 24, this.zoom = 16});
+  final MapController controller;
+  final LatLng? initial;
+  final ValueChanged<LatLng>? onMoved;
+  final List<AreaCircle> circles;
+  final double? previewRadiusM;
+  final bool showPin;
+  final double locateBottom;
+  final double zoom;
   @override
   State<PinMap> createState() => _PinMapState();
 }
 
 class _PinMapState extends State<PinMap> {
-  late LatLng _center = widget.initial ?? indiaCenter;
+  late LatLng _center = widget.initial ?? suratCenter;
   bool _locating = false;
 
   Future<void> _locate() async {
@@ -95,7 +95,7 @@ class _PinMapState extends State<PinMap> {
     if (!mounted) return;
     setState(() => _locating = false);
     if (p != null) {
-      widget.controller.map.move(p, 17);
+      widget.controller.move(p, 17);
       setState(() => _center = p);
       widget.onMoved?.call(p);
     }
@@ -104,134 +104,129 @@ class _PinMapState extends State<PinMap> {
   @override
   Widget build(BuildContext context) {
     final circles = [
-      for (final z in widget.zones)
-        CircleMarker(point: z.center, radius: z.radiusM, useRadiusInMeter: true, color: z.color.withValues(alpha: 0.12), borderColor: z.color, borderStrokeWidth: 2),
+      for (final z in widget.circles) CircleMarker(point: z.center, radius: z.radiusM, useRadiusInMeter: true, color: C.teal.withValues(alpha: 0.12), borderColor: C.teal, borderStrokeWidth: 2),
       if (widget.previewRadiusM != null)
-        CircleMarker(point: _center, radius: widget.previewRadiusM!, useRadiusInMeter: true, color: const Color(0x3322C7F0), borderColor: const Color(0xFF0EA5E9), borderStrokeWidth: 2.5),
+        CircleMarker(point: _center, radius: widget.previewRadiusM!, useRadiusInMeter: true, color: C.teal.withValues(alpha: 0.16), borderColor: C.teal, borderStrokeWidth: 2.5),
     ];
-    return SizedBox(
-      height: widget.height,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(16),
-        child: Stack(children: [
-          FlutterMap(
-            mapController: widget.controller.map,
-            options: MapOptions(
-              initialCenter: _center,
-              initialZoom: widget.initial == null ? 5 : 16,
-              minZoom: 4,
-              maxZoom: 19,
-              interactionOptions: const InteractionOptions(flags: InteractiveFlag.all & ~InteractiveFlag.rotate),
-              onPositionChanged: (camera, hasGesture) {
-                widget.controller._last = camera.center;
-                if (widget.previewRadiusM != null || widget.onMoved != null) {
-                  final c = camera.center;
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (!mounted) return;
-                    setState(() => _center = c);
-                    widget.onMoved?.call(c);
-                  });
-                }
-              },
-            ),
-            children: [
-              TileLayer(urlTemplate: mapTileUrl, userAgentPackageName: 'in.jallink.jallink', maxZoom: 19),
-              if (circles.isNotEmpty) CircleLayer(circles: circles),
-              if (widget.dots.isNotEmpty)
-                MarkerLayer(markers: [
-                  for (final (p, n) in widget.dots)
-                    Marker(
-                      point: p,
-                      width: 26,
-                      height: 26,
-                      child: Container(
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(color: const Color(0xFFF97316), shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 2)),
-                        child: Text('$n', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800)),
-                      ),
-                    ),
-                ]),
-              for (final z in widget.zones.where((z) => z.label != null))
-                MarkerLayer(markers: [
-                  Marker(
-                    point: z.center,
-                    width: 140,
-                    height: 26,
-                    child: Center(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(color: z.color, borderRadius: BorderRadius.circular(99)),
-                        child: Text(z.label!, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w700)),
-                      ),
-                    ),
-                  ),
-                ]),
-            ],
-          ),
-          if (widget.showPin)
-            const IgnorePointer(
-              child: Center(
-                child: Padding(
-                  padding: EdgeInsets.only(bottom: 40),
-                  child: Icon(Icons.location_on_rounded, size: 46, color: Color(0xFFE11D48), shadows: [Shadow(blurRadius: 6, color: Colors.black38)]),
-                ),
-              ),
-            ),
-          Positioned(
-            right: 10,
-            bottom: 28,
-            child: FloatingActionButton.small(
-              heroTag: null,
-              tooltip: 'Use my location',
-              backgroundColor: Colors.white,
-              foregroundColor: const Color(0xFF1F63E6),
-              onPressed: _locating ? null : _locate,
-              child: _locating ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.my_location_rounded),
-            ),
-          ),
-          Positioned(
-            left: 8,
-            bottom: 6,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              color: Colors.white70,
-              child: const Text(mapAttribution, style: TextStyle(fontSize: 10, color: Colors.black87)),
-            ),
-          ),
-        ]),
+    return Stack(children: [
+      FlutterMap(
+        mapController: widget.controller,
+        options: MapOptions(
+          initialCenter: _center,
+          initialZoom: widget.initial == null ? 12 : widget.zoom,
+          minZoom: 4,
+          maxZoom: mapMaxZoom.toDouble(),
+          interactionOptions: const InteractionOptions(flags: InteractiveFlag.all & ~InteractiveFlag.rotate),
+          onPositionChanged: (camera, hasGesture) {
+            final c = camera.center;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted) return;
+              if (widget.previewRadiusM != null) setState(() => _center = c);
+              widget.onMoved?.call(c);
+            });
+          },
+        ),
+        children: [
+          TileLayer(urlTemplate: mapTileUrl, userAgentPackageName: 'in.jallink.jallink', maxZoom: mapMaxZoom.toDouble()),
+          if (circles.isNotEmpty) CircleLayer(circles: circles),
+        ],
       ),
-    );
+      if (widget.showPin)
+        const IgnorePointer(
+          child: Center(
+            child: Padding(
+              padding: EdgeInsets.only(bottom: 46),
+              child: _Pin(),
+            ),
+          ),
+        ),
+      Positioned(
+        right: 14,
+        bottom: widget.locateBottom,
+        child: Material(
+          color: C.surface,
+          elevation: 3,
+          shadowColor: C.ink.withValues(alpha: 0.3),
+          shape: const StadiumBorder(),
+          child: InkWell(
+            customBorder: const StadiumBorder(),
+            onTap: _locating ? null : _locate,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                _locating ? const SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.my_location_rounded, size: 18, color: C.teal),
+                const SizedBox(width: 6),
+                const Tr('My location', style: TextStyle(fontWeight: FontWeight.w600, color: C.teal, fontSize: 14.5)),
+              ]),
+            ),
+          ),
+        ),
+      ),
+      Positioned(
+        left: 8,
+        bottom: widget.locateBottom - 18,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          color: Colors.white70,
+          child: Tr(mapAttribution, style: const TextStyle(fontSize: 10, color: Colors.black87)),
+        ),
+      ),
+    ]);
   }
 }
 
-/// Small read-only map, e.g. a delivery stop.
+class _Pin extends StatelessWidget {
+  const _Pin();
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: 40,
+        height: 50,
+        child: CustomPaint(painter: _PinPainter()),
+      );
+}
+
+class _PinPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size s) {
+    final p = Path()
+      ..moveTo(20, 49)
+      ..cubicTo(20, 49, 4, 31, 4, 18)
+      ..arcToPoint(const Offset(36, 18), radius: const Radius.circular(16))
+      ..cubicTo(36, 31, 20, 49, 20, 49)
+      ..close();
+    canvas.drawShadow(p, Colors.black, 3, false);
+    canvas.drawPath(p, Paint()..color = C.ink);
+    canvas.drawCircle(const Offset(20, 18), 6.5, Paint()..color = C.waterLight);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// Small map that can't be moved, with a pin (a delivery stop, an area).
 class StaticMap extends StatelessWidget {
-  const StaticMap({super.key, required this.point, this.height = 160, this.zoom = 16});
+  const StaticMap({super.key, required this.point, this.height = 150, this.zoom = 16, this.radiusM});
   final LatLng point;
   final double height, zoom;
+  final double? radiusM;
   @override
   Widget build(BuildContext context) => SizedBox(
         height: height,
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(14),
-          child: Stack(children: [
-            FlutterMap(
-              options: MapOptions(initialCenter: point, initialZoom: zoom, interactionOptions: const InteractionOptions(flags: InteractiveFlag.none)),
-              children: [
-                TileLayer(urlTemplate: mapTileUrl, userAgentPackageName: 'in.jallink.jallink'),
-                MarkerLayer(markers: [Marker(point: point, width: 40, height: 40, alignment: Alignment.topCenter, child: const Icon(Icons.location_on_rounded, size: 40, color: Color(0xFFE11D48)))]),
-              ],
-            ),
-            Positioned(
-              left: 6,
-              bottom: 4,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                color: Colors.white70,
-                child: const Text(mapAttribution, style: TextStyle(fontSize: 10, color: Colors.black87)),
+          borderRadius: BorderRadius.circular(20),
+          child: FlutterMap(
+            options: MapOptions(initialCenter: point, initialZoom: zoom, interactionOptions: const InteractionOptions(flags: InteractiveFlag.none)),
+            children: [
+              TileLayer(urlTemplate: mapTileUrl, userAgentPackageName: 'in.jallink.jallink', maxZoom: mapMaxZoom.toDouble()),
+              if (radiusM != null) CircleLayer(circles: [CircleMarker(point: point, radius: radiusM!, useRadiusInMeter: true, color: C.teal.withValues(alpha: 0.14), borderColor: C.teal, borderStrokeWidth: 2)]),
+              if (radiusM == null) MarkerLayer(markers: [Marker(point: point, width: 40, height: 50, alignment: Alignment.topCenter, child: const _Pin())]),
+              // The tile service's credit line, required by its terms.
+              Align(
+                alignment: Alignment.bottomRight,
+                child: Container(padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1), color: Colors.white70, child: Tr(mapAttribution, style: const TextStyle(fontSize: 9, color: Colors.black87))),
               ),
-            ),
-          ]),
+            ],
+          ),
         ),
       );
 }

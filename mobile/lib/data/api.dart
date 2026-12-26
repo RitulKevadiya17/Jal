@@ -4,17 +4,21 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
-/// Server address. Default: the live test server. For a local server build with
-///   flutter run --dart-define=API_URL=http://localhost:8080
-const apiUrl = String.fromEnvironment('API_URL', defaultValue: 'https://jallink-api.onrender.com');
+import 'json.dart';
+import '../core/i18n.dart';
 
-/// Lets the data layer show a message from anywhere (errors, "server waking up").
+/// Server address, set at build time: phone builds pass it from mobile/api_url.txt (VS Code tasks
+/// 12 and 13). Without it the app talks to a server on this laptop (task 17 sets up the USB link).
+const apiUrl = String.fromEnvironment('API_URL', defaultValue: 'http://localhost:8080');
+
+/// Shows short messages from anywhere (errors, confirmations).
 final messengerKey = GlobalKey<ScaffoldMessengerState>();
+final navigatorKey = GlobalKey<NavigatorState>();
 
-void showAppMessage(String text) {
+void toast(String text) {
   messengerKey.currentState
     ?..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 3)));
+    ..showSnackBar(SnackBar(content: Tr(text), duration: const Duration(seconds: 3)));
 }
 
 class ApiException implements Exception {
@@ -25,7 +29,7 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
-/// Tiny JSON client over dart:io (no extra packages).
+/// Small JSON client over dart:io (no extra packages).
 class Api {
   Api._();
   static final instance = Api._();
@@ -34,14 +38,16 @@ class Api {
   String? _token;
   String? role; // customer | partner
 
-  File get _tokenFile => File('${Directory.systemTemp.path}/jallink_session.json');
+  /// Called when the server says the login is no longer valid.
+  VoidCallback? onSignedOut;
 
-  /// Restores a saved session (survives app restarts).
-  Future<bool> loadSession() async {
+  // App-private folder (cache's sibling), so the login survives cache clearing.
+  File get _file => File('${Directory.systemTemp.parent.path}/files/jallink_login.json');
+
+  Future<bool> load() async {
     try {
-      final f = _tokenFile;
-      if (!await f.exists()) return false;
-      final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+      if (!await _file.exists()) return false;
+      final j = jsonDecode(await _file.readAsString()) as Map<String, dynamic>;
       _token = j['token'] as String?;
       role = j['role'] as String?;
       return _token != null;
@@ -50,60 +56,75 @@ class Api {
     }
   }
 
-  Future<void> saveSession(String token, String role) async {
+  Future<void> save(String token, String role) async {
     _token = token;
     this.role = role;
     try {
-      await _tokenFile.writeAsString(jsonEncode({'token': token, 'role': role}));
+      await _file.parent.create(recursive: true);
+      await _file.writeAsString(jsonEncode({'token': token, 'role': role}));
     } catch (_) {}
   }
 
-  Future<void> clearSession() async {
+  Future<void> clear() async {
     _token = null;
     role = null;
     try {
-      if (await _tokenFile.exists()) await _tokenFile.delete();
+      if (await _file.exists()) await _file.delete();
     } catch (_) {}
   }
 
-  bool get hasSession => _token != null;
+  bool get signedIn => _token != null;
 
-  /// [quiet]: no "waking up" message (background lookups such as map addresses).
-  Future<dynamic> get(String path, {bool quiet = false}) => _send('GET', path, null, quiet);
-  Future<dynamic> post(String path, [Map<String, dynamic>? body]) => _send('POST', path, body ?? const {});
-  Future<dynamic> put(String path, [Map<String, dynamic>? body]) => _send('PUT', path, body ?? const {});
+  Future<Json> get(String path) => _send('GET', path);
+  Future<Json> post(String path, [Json? body]) => _send('POST', path, body ?? const {});
+  Future<Json> put(String path, [Json? body]) => _send('PUT', path, body ?? const {});
+  Future<Json> delete(String path) => _send('DELETE', path);
 
-  Future<dynamic> _send(String method, String path, [Map<String, dynamic>? body, bool quiet = false]) async {
+  Future<Json> _send(String method, String path, [Json? body]) async {
     final uri = Uri.parse('$apiUrl$path');
-    // Free servers sleep when idle; the first call can take up to a minute.
-    final slow = Timer(const Duration(seconds: 6), () {
-      if (!quiet) showAppMessage('Waking up the server… this can take up to a minute the first time.');
-    });
     try {
-      final req = await _client.openUrl(method, uri).timeout(const Duration(seconds: 75));
+      final req = await _client.openUrl(method, uri).timeout(const Duration(seconds: 30));
       req.headers.set(HttpHeaders.acceptHeader, 'application/json');
       if (_token != null) req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_token');
       if (body != null) {
         req.headers.contentType = ContentType.json;
         req.add(utf8.encode(jsonEncode(body)));
       }
-      final res = await req.close().timeout(const Duration(seconds: 75));
+      final res = await req.close().timeout(const Duration(seconds: 45));
       final text = await res.transform(utf8.decoder).join();
       final data = text.isEmpty ? null : jsonDecode(text);
       if (res.statusCode >= 400) {
         final m = data is Map ? data : const {};
-        if (res.statusCode == 401) await clearSession();
-        throw ApiException('${m['error'] ?? 'error'}', '${m['message'] ?? 'Something went wrong'}', res.statusCode);
+        if (res.statusCode == 401 && _token != null) {
+          await clear();
+          onSignedOut?.call();
+        }
+        throw ApiException('${m['error'] ?? 'error'}', '${m['message'] ?? tr('Something went wrong. Please try again.')}', res.statusCode);
       }
-      return data;
+      return data is Map ? data.cast<String, dynamic>() : <String, dynamic>{};
     } on SocketException {
       throw ApiException('offline', 'No internet connection. Check your network and try again.');
     } on TimeoutException {
       throw ApiException('timeout', 'The server is taking too long. Please try again.');
     } on HandshakeException {
       throw ApiException('tls', 'Secure connection failed. Check the phone date and time.');
-    } finally {
-      slow.cancel();
+    } on FormatException {
+      throw ApiException('bad_reply', 'The server sent something unexpected. Please try again.');
     }
+  }
+}
+
+final api = Api.instance;
+
+/// Runs a server call from a button: shows the server's message if it fails.
+/// Returns null on failure.
+Future<Json?> run(Future<Json> Function() call, {String? done}) async {
+  try {
+    final r = await call();
+    if (done != null) toast(done);
+    return r;
+  } on ApiException catch (e) {
+    toast(e.message);
+    return null;
   }
 }

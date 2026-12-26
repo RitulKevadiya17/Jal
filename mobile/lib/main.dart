@@ -1,33 +1,37 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'core/router.dart';
+import 'core/i18n.dart';
 import 'core/theme.dart';
 import 'data/api.dart';
+import 'features/start/start.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await loadLang();
   SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-  // Every screen has a navy top, so status-bar icons are always white.
-  SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle.light.copyWith(statusBarColor: Colors.transparent));
-  runApp(const ProviderScope(child: JalLinkApp()));
+  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(statusBarColor: Colors.transparent, statusBarIconBrightness: Brightness.dark));
+  LicenseRegistry.addLicense(() async* {
+    yield const LicenseEntryWithLineBreaks(['Anek Latin', 'Anek Gujarati'], 'Copyright 2021 The Anek Project Authors. SIL Open Font License 1.1.');
+  });
+  runApp(const JalLinkApp());
 }
 
-class JalLinkApp extends ConsumerWidget {
+class JalLinkApp extends StatelessWidget {
   const JalLinkApp({super.key});
-
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return MaterialApp.router(
-      title: 'JalLink',
-      debugShowCheckedModeBanner: false,
-      scaffoldMessengerKey: messengerKey,
-      theme: AppTheme.light,
-      darkTheme: AppTheme.dark,
-      // Detail pages are light; tab pages and sign-in wrap themselves in the dark theme.
-      themeMode: ThemeMode.light,
-      routerConfig: ref.watch(routerProvider),
-    );
-  }
+  Widget build(BuildContext context) => MaterialApp(
+        title: 'JalLink',
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(),
+        navigatorKey: navigatorKey,
+        scaffoldMessengerKey: messengerKey,
+        // Keep text readable but stop very large system fonts from breaking layouts.
+        builder: (context, child) {
+          final mq = MediaQuery.of(context);
+          return LangScope(child: MediaQuery(data: mq.copyWith(textScaler: mq.textScaler.clamp(minScaleFactor: 0.9, maxScaleFactor: 1.3)), child: child!));
+        },
+        home: const Splash(),
+      );
 }

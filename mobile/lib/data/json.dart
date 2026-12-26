@@ -1,4 +1,4 @@
-/// Safe reads from server JSON (numbers may arrive as text from Postgres NUMERIC).
+/// Safe reads from server JSON (numbers may arrive as text from Postgres).
 typedef Json = Map<String, dynamic>;
 
 extension JsonRead on Json {
@@ -15,7 +15,7 @@ extension JsonRead on Json {
 
   List<String> strings(String k) {
     final v = this[k];
-    return v is List ? [for (final x in v) '$x'] : const [];
+    return v is List ? [for (final x in v) if (x != null) '$x'] : const [];
   }
 
   int i(String k, [int or = 0]) {
@@ -29,12 +29,6 @@ extension JsonRead on Json {
     if (v == null) return null;
     if (v is num) return v.round();
     return num.tryParse('$v')?.round();
-  }
-
-  double d(String k, [double or = 0]) {
-    final v = this[k];
-    if (v is num) return v.toDouble();
-    return double.tryParse('${v ?? ''}') ?? or;
   }
 
   double? dOrNull(String k) {
@@ -58,23 +52,11 @@ extension JsonRead on Json {
 
   bool b(String k) => this[k] == true;
 
-  DateTime? date(String k) {
+  /// A timestamp, in India time.
+  DateTime? time(String k) {
     final v = this[k];
-    return v == null ? null : DateTime.tryParse('$v')?.toLocal();
+    if (v == null) return null;
+    final t = DateTime.tryParse('$v');
+    return t?.toUtc().add(const Duration(hours: 5, minutes: 30));
   }
-}
-
-/// Plan kinds the server knows.
-String planKindLabel(String? kind) => switch (kind) {
-      'daily' => 'Daily plan',
-      'alternate' => 'Alternate-day plan',
-      'pack' => 'Jar pack',
-      'monthly_bill' => 'Monthly bill',
-      _ => 'Plan',
-    };
-
-String initialsOf(String name) {
-  final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty);
-  final t = parts.take(2).map((p) => p[0].toUpperCase()).join();
-  return t.isEmpty ? 'J' : t;
 }

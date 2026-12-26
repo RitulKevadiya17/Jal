@@ -2,7 +2,7 @@
 // Minimal PostgreSQL client using only Node built-ins (net, tls, crypto).
 // Supports: TLS (sslmode=require, SNI for Neon), SCRAM-SHA-256 / MD5 / cleartext auth,
 // parameterised queries (extended protocol), a small pool, and transactions.
-// Good for the demo server; the production NestJS backend will use the standard `pg` driver.
+// Used by the JalLink server so it needs no npm packages.
 
 const net = require('net');
 const tls = require('tls');

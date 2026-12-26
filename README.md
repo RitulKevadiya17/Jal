@@ -1,46 +1,29 @@
 # JalLink
 
-Drinking-water jar delivery: **customer app + delivery partner app** (one Flutter app),
-backend API and admin web (next phases), one PostgreSQL database.
+20 litre water-jar delivery in Gujarat, starting in Surat. One Android app for customers, delivery
+partners and their team members; one server for the app, the admin website and the public website.
 
-## What's here now
+| Folder | What it is |
+|---|---|
+| `mobile/` | The Flutter app (Android). English and Gujarati. |
+| `backend/api/` | The server: Node 20 with no npm packages, PostgreSQL 16. Runs its own database migrations on start. |
+| `backend/db/migrations/` | The database, step by step (`001`…`004`). |
+| `backend/admin/` | Admin website, served at `/admin`. |
+| `backend/site/` | Public website files (home, terms, refunds, privacy, partner rules, contact, delete account, test app download). |
+| `deploy/` | Server setup and day-to-day scripts. Start with `deploy/README.md`. |
+| `docs/GO-LIVE.md` | Everything needed to go live: accounts, SMS, payments, Play Store, launch day. |
+| `docs/store/` | Play Store icon (512 px) and its source. |
 
-| Folder | What | State |
-|---|---|---|
-| `mobile/` | Flutter app, customer + partner, all screens, runs on sample data | Ready to run |
-| `backend/db/` | Database schema (55 tables), default rules, referral test | Tested on PostgreSQL 16 |
-| `docs/` | `DATABASE.md` (design), `IMPLEMENTATION_PLAN.md` (phases) | |
-| `setup.ps1` | One-time Windows setup | |
-| `docker-compose.yml` | Local Postgres + Redis for the backend phase | |
+## On this laptop (VS Code → Terminal → Run Task)
 
-## Run the app (first time)
+| Task | Use it to |
+|---|---|
+| 5. check code (analyze) | Check the app code. Should say “No issues found!”. |
+| 6. run tests | Run the app's unit tests. |
+| 12. run ONLINE on phone | Build and install on the USB phone, talking to the server in `mobile/api_url.txt`. |
+| 13. build ONLINE APK to share | Make an APK for testers (put it on the website with `jallink-publish-apk`). |
+| 15–17. LOCAL | Run a database and the server on this laptop, and the app on the USB phone against it. |
+| 14. publish to GitHub | Commit and push, with the message in `commit-message.txt`. |
 
-1. Open PowerShell in this folder and run:
-   ```
-   powershell -ExecutionPolicy Bypass -File .\setup.ps1
-   ```
-   It installs Flutter if needed (to `C:\src\flutter`), generates the Android/iOS project files,
-   installs packages, and runs the checks and tests.
-2. Connect an Android phone with **USB debugging** on (or start an emulator from Android Studio).
-3. Run:
-   ```
-   cd mobile
-   flutter run
-   ```
-
-## Trying it
-
-- **Customer:** Login → "I need water" → any 10-digit number starting 6–9 → any 6 digits →
-  address → Home. Or on the code screen tap **Demo: returning customer** to jump to an active plan.
-- **Delivery partner:** Login → "I deliver water" → number → code → Today.
-  Use the **Demo: fleet owner / rider** switch on Today to see both views.
-- Everything is clickable: checkout recalculates with the instant discount / support-a-referrer choice,
-  skipping days updates the calendar, marking a delivery moves money to Processing, and so on.
-
-## Rules the admin will control
-All money rules (discount %, referral %, slots, partner pay, tiers, withdrawal limits…) live in the
-`settings` and related tables. In the app they are mirrored in `mobile/lib/data/rules.dart` until the
-API exists. See `docs/IMPLEMENTATION_PLAN.md`.
-
-## Next phase
-Backend API (NestJS) on this database, then swap the app's sample data for the API.
+Server tests (on any machine with Node 20 and PostgreSQL): `cd backend/api && npm test`
+(needs `DATABASE_URL` pointing at an empty test database).

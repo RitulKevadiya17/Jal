@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="jallink_navy">#061529</color>
+    <!-- JalLink ink (C.ink in the app): behind the icon, the opening screen and the system bars at start. -->
+    <color name="jallink_ink">#10302E</color>
 </resources>

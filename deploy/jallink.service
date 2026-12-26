@@ -1,0 +1,26 @@
+[Unit]
+Description=JalLink API, admin and website
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+User=jallink
+Group=jallink
+WorkingDirectory=/opt/jallink/backend/api
+EnvironmentFile=/etc/jallink/env
+ExecStartPre=/usr/bin/node src/migrate.js
+ExecStart=/usr/bin/node src/app.js
+Restart=always
+RestartSec=3
+# Hardening: the app can only write where it needs to (nowhere on disk).
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

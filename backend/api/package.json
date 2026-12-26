@@ -1,12 +1,13 @@
 {
   "name": "jallink-api",
-  "version": "0.1.0",
+  "version": "3.0.0",
   "private": true,
-  "description": "JalLink demo API (no dependencies)",
-  "main": "src/server.js",
+  "description": "JalLink API v3 (no dependencies)",
+  "main": "src/app.js",
   "engines": { "node": ">=20" },
   "scripts": {
     "migrate": "node src/migrate.js",
-    "start": "node src/migrate.js && node src/server.js"
+    "start": "node src/migrate.js && node src/app.js",
+    "test": "node test/rules.test.js && node test/e2e.test.js"
   }
 }

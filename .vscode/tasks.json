@@ -117,9 +117,9 @@
     },
     {
       "label": "11. JalLink: build APK to share",
-      "detail": "Creates mobile/build/app/outputs/flutter-apk/app-release.apk",
+      "detail": "Makes an APK that talks to the server in mobile/api_url.txt",
       "type": "shell",
-      "command": "flutter build apk --release",
+      "command": "$u = (Get-Content -Raw api_url.txt).Trim(); flutter build apk --release --dart-define=API_URL=$u",
       "options": {
         "cwd": "${workspaceFolder}/mobile"
       },
@@ -171,9 +171,9 @@
     },
     {
       "label": "15. LOCAL: start database (Docker)",
-      "detail": "Postgres 16 in Docker on port 5433 (user/password jallink). Needs Docker Desktop running.",
+      "detail": "Postgres 16 in Docker on port 5434 (user/password jallink), a fresh database for this version. Needs Docker Desktop running.",
       "type": "shell",
-      "command": "& { docker start jallink-pg 2>$null; if ($LASTEXITCODE -ne 0) { docker run -d --name jallink-pg -e POSTGRES_USER=jallink -e POSTGRES_PASSWORD=jallink -e POSTGRES_DB=jallink -p 5433:5432 postgres:16 }; Start-Sleep 4; docker ps --filter name=jallink-pg } *>&1 | Tee-Object -FilePath local-db.txt",
+      "command": "& { docker start jallink-pg3 2>$null; if ($LASTEXITCODE -ne 0) { docker run -d --name jallink-pg3 -e POSTGRES_USER=jallink -e POSTGRES_PASSWORD=jallink -e POSTGRES_DB=jallink -p 5434:5432 postgres:16 }; Start-Sleep 4; docker ps --filter name=jallink-pg3 } *>&1 | Tee-Object -FilePath local-db.txt",
       "options": {
         "cwd": "${workspaceFolder}",
         "shell": {
@@ -191,7 +191,7 @@
       "detail": "API on http://localhost:8080 using the local database. Keep this running while testing.",
       "type": "shell",
       "isBackground": true,
-      "command": "& { $env:DATABASE_URL='postgresql://jallink:jallink@localhost:5433/jallink'; $env:PORT='8080'; $env:DEMO_OTP='1234'; $env:JWT_SECRET='local-test-secret'; node src/migrate.js; node src/server.js } *>&1 | Tee-Object -FilePath ..\\..\\local-server.txt",
+      "command": "& { $env:DATABASE_URL='postgresql://jallink:jallink@localhost:5434/jallink'; $env:PORT='8080'; $env:JWT_SECRET='local-test-secret'; $env:ADMIN_OWNER_PHONE='9999999999'; node src/migrate.js; node src/app.js } *>&1 | Tee-Object -FilePath ..\\..\\local-server.txt",
       "options": {
         "cwd": "${workspaceFolder}/backend/api",
         "shell": {
@@ -211,23 +211,6 @@
       "command": "powershell -NoProfile -ExecutionPolicy Bypass -File run-local.ps1 *>&1 | Tee-Object -FilePath ..\\local-app.txt",
       "options": {
         "cwd": "${workspaceFolder}/mobile",
-        "shell": {
-          "executable": "powershell.exe",
-          "args": [
-            "-NoProfile",
-            "-Command"
-          ]
-        }
-      },
-      "problemMatcher": []
-    },
-    {
-      "label": "18. JalLink: backup branch backup-16-12",
-      "detail": "Copies the current main to branch backup-16-12 on GitHub",
-      "type": "shell",
-      "command": "& { git branch -f backup-16-12 main; git push origin backup-16-12; git ls-remote --heads origin } *>&1 | Tee-Object -FilePath ..\\backup-log.txt",
-      "options": {
-        "cwd": "${workspaceFolder}",
         "shell": {
           "executable": "powershell.exe",
           "args": [

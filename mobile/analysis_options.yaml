@@ -14,3 +14,5 @@ linter:
     prefer_const_constructors: false
     prefer_const_literals_to_create_immutables: false
     avoid_print: true
+    # Our screens list their parts first and the pinned button last; easier to read that way.
+    sort_child_properties_last: false

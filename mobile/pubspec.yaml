@@ -1,28 +1,21 @@
 name: jallink
-description: JalLink — drinking-water jar delivery. Customer and delivery partner app.
+description: "JalLink - 20 litre water jar delivery. One app for customers, delivery partners and their teams."
 publish_to: 'none'
-version: 0.2.0+2
+version: 0.4.0+4
 
 environment:
-  sdk: ">=3.5.0 <4.0.0"
+  sdk: ">=3.8.0 <4.0.0"
 
 dependencies:
   flutter:
     sdk: flutter
-  flutter_riverpod: ^2.6.1
-  go_router: ^14.8.1
-  intl: ^0.20.2
-  qr_flutter: ^4.1.0
-  # Map pin for addresses and supplier zones (map tiles: see lib/core/map.dart)
+  # Map for setting home and delivery areas (tiles: see lib/core/map.dart)
   flutter_map: ^8.2.1
   latlong2: ^0.9.1
-  # "Use my location" button only (foreground, asked on tap)
-  # TEST: switched off to check laptop freezing. Turn on again by removing the '# OFF ' marks.
+  # "My location" on the map and the GPS mark on deliveries (foreground only, asked on tap)
   geolocator: ^14.0.2
-  # Leave-at-door proof photo (camera)
-  # OFF image_picker: ^1.2.0
-  # Call / WhatsApp a business, open privacy and delete-account pages
-  # OFF url_launcher: ^6.3.2
+  # Call, WhatsApp, directions and the policy pages
+  url_launcher: ^6.3.2
 
 dev_dependencies:
   flutter_test:
@@ -31,16 +24,35 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
-  # Inter is bundled (SIL Open Font License) so text shows instantly, even offline.
+  # Anek Latin is bundled (SIL Open Font License, see assets/fonts/OFL.txt) so text shows instantly, even offline.
   fonts:
-    - family: Inter
+    - family: AnekLatin
       fonts:
-        - asset: assets/fonts/Inter-Regular.otf
-        - asset: assets/fonts/Inter-Medium.otf
+        - asset: assets/fonts/AnekLatin-Regular.ttf
+        - asset: assets/fonts/AnekLatin-Medium.ttf
           weight: 500
-        - asset: assets/fonts/Inter-SemiBold.otf
+        - asset: assets/fonts/AnekLatin-SemiBold.ttf
           weight: 600
-        - asset: assets/fonts/Inter-Bold.otf
+        - asset: assets/fonts/AnekLatin-Bold.ttf
           weight: 700
-        - asset: assets/fonts/Inter-ExtraBold.otf
+    - family: AnekLatinWide
+      fonts:
+        - asset: assets/fonts/AnekLatinWide-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/AnekLatinWide-ExtraBold.ttf
+          weight: 800
+    - family: AnekGujarati
+      fonts:
+        - asset: assets/fonts/AnekGujarati-Regular.ttf
+        - asset: assets/fonts/AnekGujarati-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/AnekGujarati-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/AnekGujarati-Bold.ttf
+          weight: 700
+    - family: AnekGujaratiWide
+      fonts:
+        - asset: assets/fonts/AnekGujaratiWide-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/AnekGujaratiWide-ExtraBold.ttf
           weight: 800
