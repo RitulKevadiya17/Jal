@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
-import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 
 import '../../core/map.dart';
@@ -133,7 +132,18 @@ class _SetHomeState extends State<SetHome> {
       // Full-screen map: the keyboard must never resize it (search opens its own page).
       resizeToAvoidBottomInset: false,
       body: Stack(children: [
-        Positioned.fill(child: PinMap(controller: map, initial: _saved, onMoved: _moved, locateBottom: 380, showLocate: false, pinLabel: 'Jars come here')),
+        // The search bar and the sheet cover the top and bottom of the map: the pin sits in the middle
+        // of what is left, and Google's logo stays visible.
+        Positioned.fill(
+          child: PinMap(
+            controller: map,
+            initial: _saved,
+            onMoved: _moved,
+            showLocate: false,
+            pinLabel: 'Jars come here',
+            padding: EdgeInsets.only(top: MediaQuery.of(context).padding.top + 125, bottom: 370),
+          ),
+        ),
         // Positioned, so the Stack takes the whole screen (a plain child would size it to this bar).
         Positioned(
           top: 0,

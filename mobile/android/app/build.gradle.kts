@@ -1,3 +1,13 @@
+import java.util.Properties
+
+// The Google map key for the phone app lives in android/local.properties (not in GitHub):
+//   MAPS_API_KEY=AIza...
+// It is locked in Google Cloud to this app's package and signing certificate.
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -27,6 +37,7 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        manifestPlaceholders["mapsApiKey"] = localProps.getProperty("MAPS_API_KEY", "")
     }
 
     buildTypes {

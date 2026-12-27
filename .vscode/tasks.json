@@ -271,6 +271,39 @@
         }
       },
       "problemMatcher": []
+    },
+    {
+      "label": "21. JalLink: show app signing fingerprint",
+      "detail": "Saves the SHA-1 fingerprints the app is signed with (needed for the Google map key) to signing.txt.",
+      "type": "shell",
+      "command": ".\\gradlew.bat signingReport *>&1 | Select-String -Pattern 'Variant|Config|SHA1|Store' | Out-File -Encoding utf8 ..\\..\\signing.txt; Write-Host 'Saved signing.txt'",
+      "options": {
+        "cwd": "${workspaceFolder}/mobile/android",
+        "shell": {
+          "executable": "powershell.exe",
+          "args": [
+            "-NoProfile",
+            "-Command"
+          ]
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "22. JalLink: save Google map key (phone app)",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "save-map-key.ps1"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
     }
   ]
 }

@@ -10,7 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   # Map for setting home and delivery areas (tiles: see lib/core/map.dart)
-  flutter_map: ^8.2.1
+  google_maps_flutter: ^2.10.0
   latlong2: ^0.9.1
   # "My location" on the map and the GPS mark on deliveries (foreground only, asked on tap)
   geolocator: ^14.0.2
