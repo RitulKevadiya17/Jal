@@ -142,25 +142,43 @@ module.exports = ({ db, route, core }) => {
   route('POST', '/me/manager', 'user', async ({ user, body }) => { const m = await linkManager(user, body.phone); return { ok: true, name: m.name }; });
 
   // ---------------------------------------------------------------- map
+  // What is at a map pin: the address, landmarks around it ("Beside Tulsi Residency"), buildings
+  // nearby to pick from when the pin is on the neighbour's, how many partners deliver there, and
+  // whether JalLink runs in that city at all (elsewhere the app offers the waitlist).
   route('GET', '/geo/reverse', 'user', async ({ query }) => {
     const lat = Number(query.lat), lng = Number(query.lng);
     if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180) || (lat === 0 && lng === 0)) throw bad('pin', 'Bad map position');
-    const empty = { society: '', road: '', area: '', city: '', pincode: '', label: '' };
-    const [a, near] = await Promise.all([
-      geo.reverseGeocode(lat, lng).catch((e) => { console.error('reverse geocode', e.message); return empty; }),
-      geo.landmarks(lat, lng),
+    const empty = { society: '', road: '', area: '', city: '', pincode: '', label: '', premises: [], areas: [] };
+    const a = await geo.reverseGeocode(lat, lng).catch((e) => { console.error('reverse geocode', e.message); return empty; });
+    const [near, buildings] = await Promise.all([
+      Array.isArray(a.landmarks) && a.landmarks.length ? a.landmarks : geo.landmarks(lat, lng).then((l) => l.map((x) => `Near ${x.name}`)),
+      geo.buildings(lat, lng, a.premises || []),
     ]);
     const partners = (await core.matchPartners(db, { lat, lng, pincode: a.pincode, area: a.area, floor: 0, has_lift: true })).length;
-    return { ...a, landmarks: near.map((x) => x.name), partners };
+    const cities = await launchedCities();
+    const city = String(a.city || '').trim();
+    const sameCity = (x) => x.toLowerCase().replace(/\s+(city|district)$/, '') === city.toLowerCase().replace(/\s+(city|district)$/, '');
+    // Unknown city (map had no answer) counts as served: the area and pincode checks still apply.
+    const served = partners > 0 || !city || cities.some(sameCity);
+    const { premises, ...rest } = a;
+    return { ...rest, landmarks: near, buildings: buildings.map(({ name, lat: bl, lng: bg, distanceM }) => ({ name, lat: bl, lng: bg, distanceM })), partners, served, cities };
   });
-  // Areas to choose from for a pin: the map's own answer, what customers nearby chose, named places
-  // nearby and the areas partners serve, each with how many partners would deliver there.
+  async function launchedCities() {
+    const s = await S();
+    const list = Array.isArray(s.launched_cities) && s.launched_cities.length ? s.launched_cities : [s.city || 'Surat'];
+    return list.map((x) => String(x).trim()).filter(Boolean);
+  }
+  // Areas to choose from for a pin: the map's own answer, what customers nearby chose, the areas the
+  // pin is in and the areas partners serve, each with how many partners would deliver there.
   route('GET', '/geo/areas', 'user', async ({ query }) => {
     const lat = Number(query.lat), lng = Number(query.lng);
     if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180) || (lat === 0 && lng === 0)) throw bad('pin', 'Bad map position');
     const pincode = /^[1-9]\d{5}$/.test(String(query.pincode || '')) ? String(query.pincode) : '';
     const fromPin = String(query.area || '').trim().slice(0, 60);
-    const near = await geo.areasNear(lat, lng);
+    // Google says which areas the pin is in ("Within Pramukh Darshan Society, Dabholi"); the free map's
+    // named places within 1.5 km are only a fallback.
+    const g = process.env.GOOGLE_MAPS_KEY ? await geo.reverseGeocode(lat, lng).catch(() => null) : null;
+    const near = g && g.source === 'google' ? (g.areas || []).map((name) => ({ name, distanceM: null })) : await geo.areasNear(lat, lng);
     const byArea = await db.many(`SELECT DISTINCT a.partner_id, lower(trim(a.area_name)) AS k, trim(a.area_name) AS name FROM areas a JOIN partners p ON p.id = a.partner_id
       WHERE a.active AND p.status = 'approved' AND a.kind = 'area' AND coalesce(trim(a.area_name), '') <> ''`);
     // Areas JalLink customers living within about 2 km chose for themselves (names only, and only
@@ -219,10 +237,23 @@ module.exports = ({ db, route, core }) => {
     const s = await S();
     return { partner: { ...card, slots: card.slots.map((c) => ({ code: c, label: core.slotLabel(s, c) })) }, deliversToYou: !!match, offer: match };
   });
-  route('POST', '/waitlist', 'customer', async ({ user, customer }) => {
-    if (customer.lat == null) throw conflict('no_address', 'Set your address first.');
-    await db.query(`INSERT INTO waitlist(user_id, lat, lng, pincode, area) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (user_id) DO UPDATE SET lat = $2, lng = $3, pincode = $4, area = $5, notified_at = NULL`,
-      [user.id, customer.lat, customer.lng, customer.pincode, customer.area]);
+  // "Tell me when you deliver here": from the saved address, or (outside the cities JalLink runs in,
+  // where no address is saved) from the map pin.
+  route('POST', '/waitlist', 'customer', async ({ user, customer, body }) => {
+    const text = (v, max) => (v == null ? null : String(v).replace(/\s+/g, ' ').trim().slice(0, max) || null);
+    let w;
+    if (body && body.lat != null) {
+      const lat = Number(body.lat), lng = Number(body.lng);
+      if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180) || (lat === 0 && lng === 0)) throw bad('pin', 'Bad map position');
+      const pin = String(body.pincode || '').replace(/\s/g, '');
+      w = { lat, lng, pincode: /^[1-9]\d{5}$/.test(pin) ? pin : null, area: text(body.area, 60), city: text(body.city, 60) };
+    } else {
+      if (customer.lat == null) throw conflict('no_address', 'Set your address first.');
+      w = { lat: customer.lat, lng: customer.lng, pincode: customer.pincode, area: customer.area, city: customer.city };
+    }
+    await db.query(`INSERT INTO waitlist(user_id, lat, lng, pincode, area, city) VALUES ($1,$2,$3,$4,$5,$6)
+      ON CONFLICT (user_id) DO UPDATE SET lat = $2, lng = $3, pincode = $4, area = $5, city = $6, notified_at = NULL, created_at = now()`,
+      [user.id, w.lat, w.lng, w.pincode, w.area, w.city]);
     return { ok: true };
   });
 

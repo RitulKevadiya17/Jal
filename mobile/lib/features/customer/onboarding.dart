@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:latlong2/latlong.dart' show LatLng;
+import 'package:latlong2/latlong.dart' show Distance, LatLng, LengthUnit;
 import 'package:geolocator/geolocator.dart';
 
 import '../../core/map.dart';
@@ -30,6 +30,10 @@ class _SetHomeState extends State<SetHome> {
   bool _looking = false;
   bool _locating = false;
   int _req = 0;
+  // A building picked from "Not your building?": its name wins over the map's answer until the map
+  // is moved away from it.
+  ({String name, LatLng at})? _picked;
+  bool _joining = false, _joined = false;
 
   LatLng? get _saved {
     final a = session.me?.m('address');
@@ -68,6 +72,8 @@ class _SetHomeState extends State<SetHome> {
   }
 
   void _moved(LatLng p) {
+    final pk = _picked;
+    if (pk != null && const Distance().as(LengthUnit.Meter, pk.at, p) > 20) _picked = null;
     _at = p;
     _debounce?.cancel();
     setState(() => _looking = true);
@@ -100,6 +106,34 @@ class _SetHomeState extends State<SetHome> {
     _moved(p);
   }
 
+  void _pickBuilding(Json b) {
+    final p = LatLng(b.dOrNull('lat') ?? 0, b.dOrNull('lng') ?? 0);
+    setState(() => _picked = (name: b.s('name'), at: p));
+    map.move(p, 18);
+    _moved(p);
+  }
+
+  /// Outside the cities JalLink runs in: keep the pin and ask to be told when JalLink comes.
+  Future<void> _joinWaitlist() async {
+    final at = _at, place = _place;
+    if (at == null || place == null) return;
+    setState(() => _joining = true);
+    try {
+      await api.post('/waitlist', {
+        'lat': at.latitude,
+        'lng': at.longitude,
+        'city': place.sOrNull('city'),
+        'area': place.sOrNull('area'),
+        'pincode': place.sOrNull('pincode'),
+      });
+      if (mounted) setState(() => _joined = true);
+    } on ApiException catch (e) {
+      toast(e.message);
+    } finally {
+      if (mounted) setState(() => _joining = false);
+    }
+  }
+
   Future<void> _useLocation() async {
     setState(() => _locating = true);
     final p = await currentLocation();
@@ -123,11 +157,24 @@ class _SetHomeState extends State<SetHome> {
 
   @override
   Widget build(BuildContext context) {
-    final place = _place;
-    final title = place == null ? 'Move the map to your building' : (place.sOrNull('society') ?? place.sOrNull('road') ?? place.sOrNull('area') ?? 'This place');
-    final line = place == null ? 'The pin shows where the jars come.' : [place.sOrNull('road'), place.sOrNull('area'), place.sOrNull('city')].whereType<String>().where((x) => x != title).join(', ');
+    final raw = _place;
+    final picked = _picked;
+    // The building picked by hand replaces the map's building name.
+    final place = raw == null || picked == null ? raw : {...raw, 'society': picked.name, 'wing': ''};
+    final title = place == null
+        ? 'Move the map to your building'
+        : (place.sOrNull('society') ?? place.sOrNull('locality') ?? place.sOrNull('road') ?? place.sOrNull('area') ?? 'This place');
+    final line = place == null
+        ? 'The pin shows where the jars come.'
+        : [place.sOrNull('wing'), place.sOrNull('road'), place.sOrNull('area'), place.sOrNull('city')].whereType<String>().where((x) => x != title && !title.contains(x)).join(', ');
     final partners = place?.i('partners') ?? 0;
     final near = place?.strings('landmarks') ?? const <String>[];
+    // Buildings around the pin other than the one shown, nearest first.
+    final others = _looking || place == null ? const <Json>[] : place.l('buildings').where((b) => b.s('name').toLowerCase() != title.toLowerCase()).take(6).toList();
+    final outside = !_looking && place != null && place['served'] == false;
+    final cityName = place?.sOrNull('city') ?? tr('this city');
+    final cities = place?.strings('cities') ?? const <String>[];
+    final sheetHeight = outside ? 330.0 : (others.isEmpty ? 370.0 : 420.0);
     return Scaffold(
       // Full-screen map: the keyboard must never resize it (search opens its own page).
       resizeToAvoidBottomInset: false,
@@ -141,7 +188,7 @@ class _SetHomeState extends State<SetHome> {
             onMoved: _moved,
             showLocate: false,
             pinLabel: 'Jars come here',
-            padding: EdgeInsets.only(top: MediaQuery.of(context).padding.top + 125, bottom: 370),
+            padding: EdgeInsets.only(top: MediaQuery.of(context).padding.top + 125, bottom: sheetHeight),
           ),
         ),
         // Positioned, so the Stack takes the whole screen (a plain child would size it to this bar).
@@ -209,18 +256,63 @@ class _SetHomeState extends State<SetHome> {
               top: false,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(20, 18, 20, 14),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: outside
+                    ? [
+                        // Outside the cities JalLink runs in: no address form, an honest answer and the waitlist.
+                        Container(width: 44, height: 44, decoration: const BoxDecoration(color: C.marigoldTint, shape: BoxShape.circle), child: const Icon(Icons.schedule_rounded, color: C.marigoldDeep)),
+                        const SizedBox(height: 10),
+                        Tr('JalLink isn’t in {} yet'.replaceFirst('{}', cityName), style: Tx.d(23)),
+                        const SizedBox(height: 4),
+                        Tr(cities.isEmpty ? 'We deliver in a few cities right now.' : 'We deliver in {} right now. Tell us and we’ll message you when we start near you.'.replaceFirst('{}', cities.join(', ')), style: Tx.bodyMuted),
+                        const SizedBox(height: 16),
+                        if (_joined)
+                          const Tag('Done. We’ll message you when JalLink starts here.', tone: Tone.leaf, icon: Icons.check_rounded)
+                        else
+                          Btn('Tell me when JalLink comes here', onTap: _joining ? null : _joinWaitlist),
+                        const SizedBox(height: 8),
+                        Center(
+                          child: TextButton(
+                            onPressed: _search,
+                            child: Tr(cities.isEmpty ? 'Search another address' : 'Setting up for someone in {}? Search their address'.replaceFirst('{}', cities.first), textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w600, color: C.tealDeep)),
+                          ),
+                        ),
+                      ]
+                    : [
                   const Tr('Your jars come to', style: Tx.small),
                   const SizedBox(height: 2),
                   Tr(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.d(24)),
                   if (line.isNotEmpty) Tr(line, maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.bodyMuted),
+                  if (others.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    const Tr('Not your building? Pick it', style: Tx.small),
+                    const SizedBox(height: 6),
+                    SizedBox(
+                      height: 38,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: others.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 8),
+                        itemBuilder: (_, i) {
+                          final b = others[i];
+                          return ActionChip(
+                            onPressed: () => _pickBuilding(b),
+                            avatar: const Icon(Icons.apartment_rounded, size: 17, color: C.tealDeep),
+                            label: Text('${b.s('name')} · ${b.i('distanceM')} m', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: C.ink)),
+                            backgroundColor: C.paper,
+                            side: const BorderSide(color: C.line),
+                            shape: const StadiumBorder(),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   Row(children: [
                     _fact('Area', place?.sOrNull('area')),
                     const SizedBox(width: 8),
                     _fact('Pincode', place?.sOrNull('pincode')),
                     const SizedBox(width: 8),
-                    _fact('Near', near.isEmpty ? null : near.first),
+                    _fact('Near', near.isEmpty ? null : near.first.replaceFirst(RegExp(r'^(Beside|Near|Inside|Opposite|Behind|Down the road from|Around the corner from) '), '')),
                   ]),
                   const SizedBox(height: 12),
                   SizedBox(
@@ -234,7 +326,7 @@ class _SetHomeState extends State<SetHome> {
                                 : const Align(alignment: Alignment.centerLeft, child: Tag('No partner here yet. You can still save it.', tone: Tone.marigold)),
                   ),
                   const SizedBox(height: 12),
-                  Btn('Confirm and add flat number', onTap: _at == null || _looking ? null : () async => push(context, AddressDetails(at: _at!, place: place ?? {}, editing: widget.editing))),
+                  Btn('Confirm and add flat number', onTap: _at == null || _looking ? null : () async => push(context, AddressDetails(at: picked?.at ?? _at!, place: place ?? {}, editing: widget.editing))),
                   const SizedBox(height: 8),
                   const Center(child: Tr('Area or pincode not right? You can fix it on the next step.', textAlign: TextAlign.center, style: Tx.small)),
                 ]),
@@ -340,13 +432,19 @@ class _AddressDetailsState extends State<AddressDetails> {
 
   late final LatLng? point = widget.at ?? (addr?.dOrNull('lat') != null ? LatLng(addr!.dOrNull('lat')!, addr!.dOrNull('lng')!) : null);
   late final name = TextEditingController(text: me.m('user')?.s('name') ?? '');
-  late final flat = TextEditingController(text: addr?.s('flat') ?? '');
+  // A block or wing from the map ("Block-B") starts the flat number; the person adds the rest.
+  late final flat = (() {
+    final saved = addr?.s('flat') ?? '';
+    final wing = fresh ? place.sOrNull('wing') : null;
+    final text = saved.isEmpty && wing != null ? '$wing, ' : saved;
+    return TextEditingController.fromValue(TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length)));
+  })();
   late final society = TextEditingController(text: _from('society') ?? '');
   late final road = TextEditingController(text: _from('road') ?? '');
   late String area = _from('area') ?? '';
   late final pincode = TextEditingController(text: _from('pincode') ?? '');
   late final List<String> nearby = place.strings('landmarks');
-  late final landmark = TextEditingController(text: addr?.sOrNull('landmark') ?? (fresh && nearby.isNotEmpty ? '${tr('Near')} ${nearby.first}' : ''));
+  late final landmark = TextEditingController(text: addr?.sOrNull('landmark') ?? (fresh && nearby.isNotEmpty ? nearby.first : ''));
   late final note = TextEditingController(text: addr?.s('deliveryNote') ?? '');
   late final String city = _from('city') ?? 'Surat';
   late final String? mapPincode = fresh ? place.sOrNull('pincode') : null;
@@ -600,8 +698,8 @@ class _AddressDetailsState extends State<AddressDetails> {
         const Tr('Nearby, tap to use', style: Tx.small),
         Pills<String>(
           options: [for (final n in nearby) (n, n)],
-          selected: {for (final n in nearby) if (landmark.text.trim() == '${tr('Near')} $n') n},
-          onTap: (n) => setState(() => landmark.text = '${tr('Near')} $n'),
+          selected: {for (final n in nearby) if (landmark.text.trim() == n) n},
+          onTap: (n) => setState(() => landmark.text = n),
         ),
       ],
       _box(
@@ -762,7 +860,7 @@ Widget _areaRow(BuildContext ctx, Json a, String current) {
   final name = a.s('name');
   final n = a.i('partners');
   final picked = name.toLowerCase() == current.trim().toLowerCase();
-  final sub = switch (a.s('source')) { 'pin' => 'From your map pin', 'learned' => 'Chosen by people nearby', 'near' => 'Nearby', _ => 'Partners deliver in this area' };
+  final sub = switch (a.s('source')) { 'pin' => 'From your map pin', 'learned' => 'Chosen by people nearby', 'near' => 'Your pin is in this area', _ => 'Partners deliver in this area' };
   return Material(
     color: C.surface,
     child: InkWell(

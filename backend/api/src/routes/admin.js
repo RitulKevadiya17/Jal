@@ -31,7 +31,11 @@ module.exports = ({ db, route, core, can }) => {
     const refs = await db.many(`SELECT r.id, p.business_name AS referred, rp.business_name AS referrer FROM partner_referrals r JOIN partners p ON p.id = r.referred_partner JOIN partners rp ON rp.id = r.referrer_partner WHERE r.status = 'qualified'`);
     const support = await db.many(`SELECT s.id, s.kind, s.message, s.created_at, u.name, u.phone FROM support_requests s JOIN users u ON u.id = s.user_id WHERE s.status = 'open' ORDER BY s.created_at LIMIT 10`);
     const customers = await db.one(`SELECT count(*)::int AS n FROM plans WHERE status = 'active'`);
-    return { date: today, deliveries: d, collected: money.collected, partners, activePlans: customers.n, disputes, newPartners, withdrawals: wds, stages, referrals: refs, support };
+    // People waiting for JalLink, by city and area: where to find partners next.
+    const waiting = await db.many(`SELECT coalesce(nullif(trim(w.city), ''), 'Unknown city') AS city, coalesce(nullif(trim(w.area), ''), '—') AS area, count(*)::int AS n,
+      max(w.created_at) AS latest FROM waitlist w JOIN users u ON u.id = w.user_id WHERE w.notified_at IS NULL AND u.status = 'active'
+      GROUP BY 1, 2 ORDER BY n DESC, latest DESC LIMIT 12`);
+    return { waiting, date: today, deliveries: d, collected: money.collected, partners, activePlans: customers.n, disputes, newPartners, withdrawals: wds, stages, referrals: refs, support };
   });
 
   // ---------------------------------------------------------------- partners
@@ -288,6 +292,7 @@ module.exports = ({ db, route, core, can }) => {
       if (typeof cur.value !== typeof v || Array.isArray(cur.value) !== Array.isArray(v)) throw bad('type', `“${k}” has the wrong kind of value.`);
       if (typeof v === 'number' && !(v >= 0)) throw bad('value', `“${k}” must be zero or more.`);
       if (k === 'map_tile_url' && !/^https:\/\/[^\s]+$/.test(v) || k === 'map_tile_url' && !['{z}', '{x}', '{y}'].every((p) => v.includes(p))) throw bad('value', 'The map tile address must start with https:// and contain {z}, {x} and {y}.');
+      if (k === 'launched_cities' && !(v.length && v.every((c) => typeof c === 'string' && c.trim().length >= 2 && c.length <= 60))) throw bad('value', 'List at least one city, separated by commas.');
       if (k === 'map_max_zoom' && !(Number.isInteger(v) && v >= 10 && v <= 22)) throw bad('value', 'Map closest zoom must be a whole number from 10 to 22.');
       await t.query('UPDATE settings SET value = $2, updated_at = now(), updated_by = $3 WHERE key = $1', [k, JSON.stringify(v), admin.id]);
       await audit(t, admin, 'setting', 'setting', k, { from: cur.value, to: v });

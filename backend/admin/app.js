@@ -183,6 +183,7 @@
           ...t.referrals.map((r) => item('#/stages', 'Referral bonus for ' + esc(r.referrer), esc(r.referred) + ' qualified')),
         ], 'Nothing to send.')}</div>
       </div>
+      ${t.waiting.length ? `<div class="section-title"><h2>Waiting for JalLink</h2><span class="muted">People who asked to be told when a partner delivers to them</span></div>` + table(['City', 'Area', 'People', 'Latest'], t.waiting.map((w) => `<tr><td><b>${esc(w.city)}</b></td><td>${esc(w.area)}</td><td class="num">${w.n}</td><td>${dt(w.latest)}</td></tr>`)) : ''}
       ${t.support.length ? `<div class="section-title"><h2>Support requests</h2><a href="#/support">See all</a></div>` + table(['Who', 'What', 'When'], t.support.map((s) => `<tr><td><b>${esc(s.name || '—')}</b><small>${phone(s.phone)}</small></td><td>${esc(s.message)}</td><td>${dt(s.created_at)}</td></tr>`)) : ''}`;
   };
 
@@ -421,13 +422,14 @@
     stages: [['name', 'Stage'], ['from', 'From bottle'], ['reward_paise', 'Bonus (₹)'], ['benefit', 'Or benefit']],
   };
   const FIELD = { from: 'From', to: 'To', count: 'Reports', days: 'Days', within: 'Within (days)', min_bottles: 'Bottles a day' };
-  const isBlock = (v) => v && typeof v === 'object' && !(Array.isArray(v) && v.every((x) => typeof x === 'number'));
+  const isBlock = (v) => v && typeof v === 'object' && !(Array.isArray(v) && (v.every((x) => typeof x === 'number') || v.every((x) => typeof x === 'string')));
   function settingInput(s) {
     const v = s.value, k = s.key, L = esc(s.label);
     if (typeof v === 'boolean') return `<input type="checkbox" class="switch" data-k="${k}" ${v ? 'checked' : ''} aria-label="${L}">`;
     if (typeof v === 'number') return `<span class="row">${isPaise(k) ? '₹' : ''}<input type="number" min="0" step="${isPaise(k) ? '0.01' : '1'}" data-k="${k}" value="${isPaise(k) ? v / 100 : v}" aria-label="${L}"></span>`;
     if (typeof v === 'string') return `<input type="text" data-k="${k}" value="${esc(v)}" aria-label="${L}">`;
     if (Array.isArray(v) && v.every((x) => typeof x === 'number')) return `<input type="text" data-k="${k}" data-kind="nums" value="${v.join(', ')}" aria-label="${L}">`;
+    if (Array.isArray(v) && v.every((x) => typeof x === 'string')) return `<input type="text" data-k="${k}" data-kind="words" value="${esc(v.join(', '))}" aria-label="${L}" placeholder="Surat, Vadodara">`;
     if (Array.isArray(v)) {
       const cols = COLS[k] || [...new Set(v.flatMap((o) => Object.keys(o)))].map((x) => [x, cap(x)]);
       return `<table class="subtbl" data-k="${k}" data-kind="rows"><tr>${cols.map(([, t]) => `<td class="muted">${esc(t)}</td>`).join('')}</tr>${v.map((o) => `<tr>${cols.map(([x, t]) => `<td><input data-f="${x}" aria-label="${esc(t)}" value="${esc(isPaise(x) ? (o[x] ?? 0) / 100 : o[x] ?? '')}"></td>`).join('')}</tr>`).join('')}</table>`;
@@ -450,6 +452,7 @@
     if (typeof v === 'number') { const n = Number(el.value); return isPaise(s.key) ? Math.round(n * 100) : n; }
     if (typeof v === 'string') return el.value;
     if (el.dataset.kind === 'nums') return el.value.split(',').map((x) => Number(x.trim())).filter((x) => x > 0);
+    if (el.dataset.kind === 'words') return el.value.split(',').map((x) => x.trim()).filter(Boolean);
     const conv = (x, old, raw) => (typeof old === 'number' || isPaise(x) ? (isPaise(x) ? Math.round(Number(raw) * 100) : Number(raw)) : raw);
     if (el.dataset.kind === 'rows') return [...el.querySelectorAll('tr')].slice(1).map((tr, i) => {
       const o = { ...v[i] };

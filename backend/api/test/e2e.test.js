@@ -117,6 +117,15 @@ async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }
   const areasNear = await ok('GET', '/geo/areas?lat=21.2002&lng=72.8002', null, C3);
   assert.ok(areasNear.areas.some((a) => a.name === 'Adajan' && a.source === 'learned'), 'learned from customers nearby');
   assert.strictEqual(areas3.areas.filter((a) => a.name.toLowerCase() === 'adajan').length, 1, 'no duplicates');
+  // Outside the cities JalLink runs in: no address is saved, the person joins the waitlist from the map pin.
+  const C9 = await login('9000000299', 'customer');
+  await fails('pin', 'POST', '/waitlist', { lat: 0, lng: 0 }, C9);
+  await ok('POST', '/waitlist', { lat: 23.0225, lng: 72.5714, city: '  Ahmedabad ', area: 'Navrangpura', pincode: '380009' }, C9);
+  await ok('POST', '/waitlist', { lat: 23.0225, lng: 72.5714, city: 'Ahmedabad', area: 'Navrangpura', pincode: 'x' }, C9); // asking twice keeps one row
+  const todayW = await ok('GET', '/admin/today', null, A);
+  assert.ok(todayW.waiting.some((w) => w.city === 'Ahmedabad' && w.area === 'Navrangpura' && w.n === 1), 'waitlist by city on Today');
+  await fails('value', 'PUT', '/admin/settings', { changes: { launched_cities: [] } }, A);
+  await ok('PUT', '/admin/settings', { changes: { launched_cities: ['Surat', 'Vadodara'] } }, A);
   const r3 = await ok('POST', '/plans', { partnerId: pid, bottles: 14, schedule: 'daily', slot: 'morning', mode: 'benefits' }, C3);
   assert.strictEqual(r3.payment.amount, 28000 + 4200 + 1000);
   await ok('POST', `/payments/${r3.payment.id}/confirm`, {}, C3);

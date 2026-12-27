@@ -67,9 +67,9 @@ nwr(around:500,${at})["name"]["tourism"~"^(attraction|hotel|museum)$"];
   } catch (e) { console.error('landmarks', e.message); return []; }
 }
 
-/// Area names around a point (about 3 km), nearest first.
+/// Area names around a point (about 1.5 km), nearest first. Only used without Google's area answer.
 async function areasNear(lat, lng) {
-  const q = `[out:json][timeout:6];node(around:3000,${lat},${lng})["place"~"^(suburb|neighbourhood|quarter)$"]["name"];out 40;`;
+  const q = `[out:json][timeout:6];node(around:1500,${lat},${lng})["place"~"^(suburb|neighbourhood|quarter)$"]["name"];out 40;`;
   try {
     return nearestNames(await overpass(`ar|${lat.toFixed(2)},${lng.toFixed(2)}`, q), lat, lng, 12);
   } catch (e) { console.error('areas near', e.message); return []; }
@@ -88,13 +88,24 @@ function fromNominatim(j) {
     pincode: /^\d{6}$/.test(clean(a.postcode).replace(/\s/g, '')) ? clean(a.postcode).replace(/\s/g, '') : '',
   };
 }
-// Google's reverse answer: several results, most specific first. A building number ("1010") is not a
-// society name; the society comes from a named building on the first results only, never a shop nearby.
+// Google's reverse answer: several results, most specific first, each with its own position.
+// - A building number ("1010", "B-902") is not a society name.
+// - A block or wing ("Block-B", "Wing C", "Tower 3") is part of a society: it goes to `wing`, and the
+//   society name comes from the next named building.
+// - Only buildings within about 40 m of the pin count, so a neighbour's building never becomes the title.
+// India answers also carry "address descriptors": landmarks around the pin ("Beside Tulsi Residency")
+// and the areas it sits in, at no extra cost.
 const NUMERIC = /^[\d\s\-/,.#]+$/;
-const named = (v) => !!v && v.length >= 3 && !NUMERIC.test(v);
-function fromGoogle(j) {
-  const results = (j.results || []).slice(0, 6);
-  if (!results.length) return null;
+const BLOCK = /^(?:(?:block|wing|tower|bldg\.?|building|blk)\s*[-:.]?\s*[a-z0-9]{1,3}|[a-z]{1,2}\s*[-:]?\s*(?:block|wing|tower))$/i;
+const UNIT = /^[a-z]{0,2}\s*[-/]?\s*\d{2,5}[a-z]?$/i; // "B-902", "A 204", "1010": a flat, not a building
+const named = (v) => !!v && v.length >= 3 && !NUMERIC.test(v) && !UNIT.test(v);
+const RELATION = { BESIDE: 'Beside', NEAR: 'Near', WITHIN: 'Inside', ACROSS_THE_ROAD: 'Opposite', DOWN_THE_ROAD: 'Down the road from', AROUND_THE_CORNER: 'Around the corner from', BEHIND: 'Behind' };
+const AREA_TYPES = /\b(society|residency|apartment|apartments|nagar|park|complex|heights|enclave|township|colony|vihar|vatika|homes|avenue|soc)\b/i;
+function fromGoogle(j, lat, lng) {
+  const all = j.results || [];
+  if (!all.length) return null;
+  const results = all.slice(0, 8);
+  const near = (res, m) => lat == null || !res.geometry?.location || distM(lat, lng, res.geometry.location.lat, res.geometry.location.lng) <= m;
   const pick = (types, ok = () => true, from = results) => {
     for (const t of types) for (const res of from) {
       const c = (res.address_components || []).find((x) => x.types.includes(t));
@@ -104,27 +115,49 @@ function fromGoogle(j) {
   };
   const area = pick(['sublocality_level_1', 'sublocality', 'sublocality_level_2', 'neighborhood']);
   const locality = pick(['sublocality_level_2', 'sublocality_level_3', 'neighborhood'], (v) => named(v) && v.toLowerCase() !== area.toLowerCase());
-  const society = pick(['premise'], named) || pick(['establishment', 'point_of_interest'], named, results.slice(0, 1));
+  const close = results.filter((r) => near(r, 40));
+  const wing = pick(['premise', 'subpremise'], (v) => BLOCK.test(v), close.slice(0, 2));
+  const building = (v) => named(v) && !BLOCK.test(v);
+  let society = pick(['premise'], building, close) || pick(['establishment', 'point_of_interest'], building, close.slice(0, 1));
+  const d = j.address_descriptor || {};
+  const lm = (d.landmarks || []).map((l) => ({ name: clean(l.display_name?.text), rel: l.spatial_relationship || 'NEAR', m: Math.round(l.straight_line_distance_meters || 0), types: l.types || [] }))
+    .filter((l) => named(l.name) && !BLOCK.test(l.name));
+  // No named building at the pin: a landmark the pin is right beside, if it is a building people live in.
+  if (!society) {
+    const b = lm.find((l) => ['BESIDE', 'WITHIN'].includes(l.rel) && l.m <= 30 && (l.types.some((x) => /apartment|housing|condominium|premise|residential/.test(x)) || AREA_TYPES.test(l.name)));
+    if (b) society = b.name;
+  }
   const route = pick(['route'], (v) => named(v) && !/^unnamed/i.test(v));
-  const road = [route, locality].filter(Boolean).join(', ').slice(0, 80);
+  const road = [route, locality].filter(Boolean).filter((v) => v.toLowerCase() !== society.toLowerCase()).join(', ').slice(0, 80);
   const pin = pick(['postal_code'], (v) => /^\d{6}$/.test(v.replace(/\s/g, ''))).replace(/\s/g, '');
+  // Buildings named in the answer, with their positions (for "Not your building?").
+  const premises = [];
+  for (const r of results) {
+    const c = (r.address_components || []).find((x) => x.types.includes('premise'));
+    const at = r.geometry?.location;
+    if (c && at && building(clean(c.long_name))) premises.push({ name: clean(c.long_name), lat: at.lat, lng: at.lng });
+  }
+  const landmarks = lm.filter((l) => l.name.toLowerCase() !== society.toLowerCase())
+    .map((l) => `${RELATION[l.rel] || 'Near'} ${l.name}`).slice(0, 5);
+  const areas = (d.areas || []).map((x) => clean(x.display_name?.text)).filter((v) => named(v) && v.toLowerCase() !== society.toLowerCase());
   return {
-    society, road, area,
+    society, wing, locality, road, area,
     city: pick(['locality', 'administrative_area_level_3', 'administrative_area_level_2']),
     state: pick(['administrative_area_level_1']),
-    pincode: pin,
+    pincode: pin, landmarks, areas, premises,
   };
 }
 
 // Google costs money past its free monthly allowance. Each kind of call stops for the day at
-// GOOGLE_DAILY_CAP (default 2,000, about 60,000 a month: inside the free allowance) and the free
-// map answers instead.
+// GOOGLE_DAILY_CAP (default 2,000, about 60,000 a month: inside the 70,000 free for address and
+// search calls) and the free map answers instead. Nearby buildings are a "Pro" call with 35,000 free
+// a month, so they stop at GOOGLE_NEARBY_DAILY_CAP (default 1,000, about 30,000 a month).
 const capDay = { day: '', n: {} };
 function googleAllowed(kind) {
   if (!process.env.GOOGLE_MAPS_KEY) return false;
   const day = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10); // India's day
   if (capDay.day !== day) { capDay.day = day; capDay.n = {}; }
-  const cap = Number(process.env.GOOGLE_DAILY_CAP || 2000);
+  const cap = Number((kind === 'nearby' && process.env.GOOGLE_NEARBY_DAILY_CAP) || (kind === 'nearby' ? 1000 : process.env.GOOGLE_DAILY_CAP || 2000));
   const n = capDay.n[kind] || 0;
   capDay.n[kind] = n + 1;
   if (n === cap) console.error(`google ${kind}: daily cap of ${cap} reached, using the free map until midnight`);
@@ -139,10 +172,10 @@ async function reverseGeocode(lat, lng) {
   let value = null;
   if (googleAllowed('reverse')) {
     try {
-      const r = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&language=en&region=in&key=${encodeURIComponent(process.env.GOOGLE_MAPS_KEY)}`,
+      const r = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&language=en&region=in&extra_computations=ADDRESS_DESCRIPTORS&key=${encodeURIComponent(process.env.GOOGLE_MAPS_KEY)}`,
         { signal: AbortSignal.timeout(8000) });
       const j = await r.json();
-      if (j.status === 'OK') value = { ...fromGoogle(j), source: 'google' };
+      if (j.status === 'OK') value = { ...fromGoogle(j, lat, lng), source: 'google' };
       else if (j.status !== 'ZERO_RESULTS') console.error('google reverse', j.status, j.error_message || '');
     } catch (e) { console.error('google reverse', e.message); }
   }
@@ -153,7 +186,7 @@ async function reverseGeocode(lat, lng) {
     const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1&accept-language=en`,
       { headers: { 'User-Agent': 'JalLink/0.2 (water delivery app; https://github.com/RitulKevadiya17/Jal)' }, signal: AbortSignal.timeout(8000) });
     if (!r.ok) throw new Error('nominatim ' + r.status);
-    value = { ...fromNominatim(await r.json()), source: 'openstreetmap' };
+    value = { ...fromNominatim(await r.json()), wing: '', locality: '', landmarks: null, areas: [], premises: [], source: 'openstreetmap' };
     // Building-level answers often lack the area or pincode in Indian cities: ask once more at
     // neighbourhood level and fill only what is missing.
     if (!value.area || !value.pincode) {
@@ -242,4 +275,44 @@ async function placeLocation(id, session) {
   return { lat: j.location.latitude, lng: j.location.longitude };
 }
 
-module.exports = { reverseGeocode, search, landmarks, areasNear, placeLocation, googleUsage, fromGoogle };
+/// Buildings people live in around a pin, nearest first, for "Not your building? Pick it": the ones the
+/// address answer named, plus Google's nearby search for flats and societies (about 150 m).
+const RESIDENTIAL = ['apartment_building', 'apartment_complex', 'condominium_complex', 'housing_complex'];
+const nearbyCache = new Map();
+async function buildings(lat, lng, premises = []) {
+  const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
+  let found = nearbyCache.get(key);
+  if (!found || Date.now() - found.at > GEO_TTL) {
+    let list = [];
+    if (googleAllowed('nearby')) {
+      try {
+        const r = await fetch('https://places.googleapis.com/v1/places:searchNearby', {
+          method: 'POST', signal: AbortSignal.timeout(6000),
+          headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': process.env.GOOGLE_MAPS_KEY, 'X-Goog-FieldMask': 'places.displayName,places.location' },
+          body: JSON.stringify({ includedTypes: RESIDENTIAL, maxResultCount: 12, rankPreference: 'DISTANCE', languageCode: 'en', regionCode: 'in',
+            locationRestriction: { circle: { center: { latitude: lat, longitude: lng }, radius: 150 } } }),
+        });
+        const j = await r.json();
+        if (!r.ok) throw new Error(r.status + ' ' + (j.error?.message || ''));
+        list = (j.places || []).map((p) => ({ name: clean(p.displayName?.text), lat: p.location?.latitude, lng: p.location?.longitude }));
+      } catch (e) { console.error('google nearby', e.message); }
+      found = { at: Date.now(), list };
+      if (nearbyCache.size > 5000) nearbyCache.delete(nearbyCache.keys().next().value);
+      nearbyCache.set(key, found);
+    } else found = { list: [] };
+  }
+  const seen = new Set(), out = [];
+  for (const b of [...premises, ...found.list]
+    .filter((b) => b.name && b.lat != null && named(b.name) && !BLOCK.test(b.name) && b.name.length <= 60)
+    .map((b) => ({ ...b, distanceM: Math.round(distM(lat, lng, b.lat, b.lng)) }))
+    .filter((b) => b.distanceM <= 200).sort((a, b) => a.distanceM - b.distanceM)) {
+    const k = b.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(b);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+module.exports = { reverseGeocode, search, landmarks, areasNear, placeLocation, buildings, googleUsage, fromGoogle };
