@@ -902,6 +902,7 @@ const guText = <String, String>{
   'From your map pin': 'તમારી નકશાની પિન પરથી',
   'Nearby': 'નજીક',
   'Partners deliver in this area': 'આ વિસ્તારમાં પાર્ટનર ડિલિવરી કરે છે',
+  'Area in the city': 'શહેરનો વિસ્તાર',
   'No partner yet': 'હજુ પાર્ટનર નથી',
   '1 partner': '1 પાર્ટનર',
   '{} partners': '{} પાર્ટનર',

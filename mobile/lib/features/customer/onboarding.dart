@@ -707,7 +707,7 @@ Widget _areaRow(BuildContext ctx, Json a, String current) {
   final name = a.s('name');
   final n = a.i('partners');
   final picked = name.toLowerCase() == current.trim().toLowerCase();
-  final sub = switch (a.s('source')) { 'pin' => 'From your map pin', 'near' => 'Nearby', _ => 'Partners deliver in this area' };
+  final sub = switch (a.s('source')) { 'pin' => 'From your map pin', 'near' => 'Nearby', 'served' => 'Partners deliver in this area', _ => 'Area in the city' };
   return Material(
     color: C.surface,
     child: InkWell(
