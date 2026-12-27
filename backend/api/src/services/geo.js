@@ -279,6 +279,8 @@ async function placeLocation(id, session) {
 /// address answer named, plus Google's nearby search for flats and societies (about 150 m).
 const RESIDENTIAL = ['apartment_building', 'apartment_complex', 'condominium_complex', 'housing_complex'];
 const nearbyCache = new Map();
+// Offices and shops listed as buildings, and "Ashish's home"-style pins: not a building to deliver to.
+const NOT_HOME = /\b(pvt|private|limited|ltd|llp|m\/s|office|services|enterprises?|traders?|agency)\b|['’]s (home|house)\b/i;
 async function buildings(lat, lng, premises = []) {
   const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
   let found = nearbyCache.get(key);
@@ -303,7 +305,7 @@ async function buildings(lat, lng, premises = []) {
   }
   const seen = new Set(), out = [];
   for (const b of [...premises, ...found.list]
-    .filter((b) => b.name && b.lat != null && named(b.name) && !BLOCK.test(b.name) && b.name.length <= 60)
+    .filter((b) => b.name && b.lat != null && named(b.name) && !BLOCK.test(b.name) && b.name.length <= 40 && !NOT_HOME.test(b.name))
     .map((b) => ({ ...b, distanceM: Math.round(distM(lat, lng, b.lat, b.lng)) }))
     .filter((b) => b.distanceM <= 200).sort((a, b) => a.distanceM - b.distanceM)) {
     const k = b.name.toLowerCase().replace(/[^a-z0-9]/g, '');

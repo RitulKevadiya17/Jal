@@ -54,4 +54,8 @@ assert.strictEqual(R.stageFor(4320, st), 'silver'); assert.strictEqual(R.stageFo
   assert.strictEqual(a.road, 'Ved Road, Pramukh Darshan Society');
   assert.strictEqual(a.locality, 'Pramukh Darshan Society');
 }
-console.log('RULES OK');
+{
+  const { buildings } = require('../src/services/geo');
+  buildings(21.2384, 72.8173, [{ name: 'Tulsi Residency', lat: 21.2384, lng: 72.8173 }, { name: 'm/s. Envision Energy india private limited', lat: 21.2384, lng: 72.8173 }, { name: 'Ashish’s home', lat: 21.2385, lng: 72.8173 }, { name: 'Block-B', lat: 21.2384, lng: 72.8174 }])
+    .then((b) => { assert.deepStrictEqual(b.map((x) => x.name), ['Tulsi Residency']); console.log('RULES OK'); });
+}
