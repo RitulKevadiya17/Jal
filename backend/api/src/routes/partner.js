@@ -133,7 +133,7 @@ module.exports = ({ db, route, core }) => {
     const date = /^\d{4}-\d{2}-\d{2}$/.test(query.date || '') ? query.date : L.today();
     if (date <= L.addDays(L.today(), 1)) await core.materialize(date);
     const owner = member.role === 'owner';
-    const rows = await db.many(`SELECT d.*, u.name AS customer, u.phone, c.flat, c.society, c.area, c.landmark, c.floor, c.has_lift, c.lat AS clat, c.lng AS clng,
+    const rows = await db.many(`SELECT d.*, u.name AS customer, u.phone, c.flat, c.society, c.road, c.area, c.pincode, c.landmark, c.delivery_note, c.floor, c.has_lift, c.lat AS clat, c.lng AS clng,
         pl.bottles - pl.bottles_used AS plan_left, pl.per_delivery AS usual, m.name AS member_name, dc.bottles AS changed,
         (SELECT row_to_json(x) FROM (SELECT id, reason, status, partner_reply FROM disputes WHERE delivery_id = d.id) x) AS dispute
       FROM deliveries d JOIN users u ON u.id = d.customer_id JOIN customers c ON c.user_id = d.customer_id
@@ -141,7 +141,7 @@ module.exports = ({ db, route, core }) => {
       LEFT JOIN day_changes dc ON dc.plan_id = d.plan_id AND dc.date = d.date
       WHERE d.partner_id = $1 AND d.date = $2 AND d.status <> 'cancelled' AND ($3 OR d.member_id = $4)
       ORDER BY d.status = 'delivered', d.slot, c.area, c.society, c.flat`, [partner.id, date, owner, member.id]);
-    const stops = rows.map((d) => ({ id: d.id, customer: d.customer, phone: d.phone, address: [d.flat, d.society, d.area].filter(Boolean).join(', '), landmark: d.landmark,
+    const stops = rows.map((d) => ({ id: d.id, customer: d.customer, phone: d.phone, address: [d.flat, d.society, d.road, d.area].filter(Boolean).join(', '), landmark: d.landmark, pincode: d.pincode, note: d.delivery_note,
       floor: d.floor, lift: d.has_lift, lat: d.clat, lng: d.clng, bottles: d.bottles, usual: d.usual, changed: d.changed != null, bulk: !!d.bulk_id, extra: d.extra,
       slot: core.slotLabel(s, d.slot), status: d.status, deliveredAt: d.delivered_at, member: d.member_name, memberId: d.member_id, planLeft: d.plan_left, dispute: d.dispute }));
     const w = owner ? await core.wallet(db, partner.id) : null;

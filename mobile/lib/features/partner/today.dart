@@ -329,6 +329,7 @@ Future<void> stopSheet(BuildContext context, Json s, Future<void> Function() onC
         Tr(s.s('customer', 'Customer'), style: Tx.d(26)),
         Tr(s.s('address'), style: Tx.bodyMuted),
         if (s.sOrNull('landmark') != null) Tr(s.s('landmark'), style: Tx.small),
+        if (s.sOrNull('note') != null) ...[const SizedBox(height: 8), Note('${tr('Customer’s note')}: ${s.s('note')}')],
         const SizedBox(height: 12),
         if (lat != null && lng != null) ...[
           Stack(children: [

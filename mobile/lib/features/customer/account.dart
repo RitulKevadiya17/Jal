@@ -98,12 +98,14 @@ class MyAddress extends StatelessWidget {
         Box(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Tr([a.sOrNull('flat'), a.sOrNull('society')].whereType<String>().join(', '), style: Tx.title),
-            Tr([a.sOrNull('landmark'), a.sOrNull('area'), a.sOrNull('city'), a.sOrNull('pincode')].whereType<String>().join(', '), style: Tx.bodyMuted),
+            Tr([a.sOrNull('road'), a.sOrNull('area'), [a.sOrNull('city'), a.sOrNull('pincode')].whereType<String>().join(' ')].whereType<String>().where((x) => x.isNotEmpty).join(', '), style: Tx.bodyMuted),
+            if (a.sOrNull('landmark') != null) Tr(a.s('landmark'), style: Tx.bodyMuted),
             const SizedBox(height: 6),
             Tr('${a.i('floor') == 0 ? tr('Ground floor') : tr('Floor ${a.i('floor')}')} · ${a.b('hasLift') ? tr('lift') : tr('no lift')}', style: Tx.small),
+            if (a.sOrNull('deliveryNote') != null) Tr('${tr('Note for the partner')}: ${a.s('deliveryNote')}', style: Tx.small),
           ]),
         ),
-        Btn('Edit flat, landmark or floor', kind: BtnKind.ghost, height: 50, onTap: () async => push(context, const AddressDetails(editing: true))),
+        Btn(busy ? 'Edit flat, landmark or floor' : 'Edit address details', kind: BtnKind.ghost, height: 50, onTap: () async => push(context, const AddressDetails(editing: true))),
         if (busy) ...[
           const Note('You have a plan running, so the map position can’t be moved here. Moving home? JalLink moves your plan to a partner who delivers to your new address.'),
           Btn('Tell JalLink I’m moving', kind: BtnKind.ghost, height: 50, onTap: () async => push(context, const SupportForm(kind: 'move_address'))),

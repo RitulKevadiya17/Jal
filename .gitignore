@@ -38,3 +38,7 @@ backup-log.txt
 local-app.txt
 mobile/android/.kotlin/
 commit-message.txt
+phone-log.txt
+debug-log.txt
+phone-build-log.txt
+phone-screen.txt

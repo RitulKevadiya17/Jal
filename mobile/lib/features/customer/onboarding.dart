@@ -1,8 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter/services.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
+import 'package:flutter_map/flutter_map.dart';
 
 import '../../core/map.dart';
 import '../../core/theme.dart';
@@ -27,6 +28,7 @@ class _SetHomeState extends State<SetHome> {
   LatLng? _at;
   Json? _place;
   bool _looking = false;
+  bool _locating = false;
   int _req = 0;
 
   LatLng? get _saved {
@@ -38,6 +40,8 @@ class _SetHomeState extends State<SetHome> {
   @override
   void initState() {
     super.initState();
+    // Close a keyboard left open by the login screen.
+    FocusManager.instance.primaryFocus?.unfocus();
     final s = _saved;
     if (s != null) _moved(s);
   }
@@ -81,39 +85,92 @@ class _SetHomeState extends State<SetHome> {
     _moved(p);
   }
 
+  Future<void> _useLocation() async {
+    setState(() => _locating = true);
+    final p = await currentLocation();
+    if (!mounted) return;
+    setState(() => _locating = false);
+    if (p == null) return;
+    map.move(p, 17);
+    _moved(p);
+  }
+
+  Widget _fact(String label, String? value) => Expanded(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(color: C.paper, borderRadius: BorderRadius.circular(14)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Tr(label, style: const TextStyle(fontSize: 12.5, color: C.muted)),
+            Tr(value ?? '—', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: value == null ? C.muted : C.ink)),
+          ]),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final place = _place;
     final title = place == null ? 'Move the map to your building' : (place.sOrNull('society') ?? place.sOrNull('road') ?? place.sOrNull('area') ?? 'This place');
-    final sub = place == null ? 'The pin shows where the jars come.' : [place.sOrNull('area'), place.sOrNull('city'), place.sOrNull('pincode')].whereType<String>().join(', ');
+    final line = place == null ? 'The pin shows where the jars come.' : [place.sOrNull('road'), place.sOrNull('area'), place.sOrNull('city')].whereType<String>().where((x) => x != title).join(', ');
     final partners = place?.i('partners') ?? 0;
+    final near = place?.strings('landmarks') ?? const <String>[];
     return Scaffold(
+      // Full-screen map: the keyboard must never resize it (search opens its own page).
+      resizeToAvoidBottomInset: false,
       body: Stack(children: [
-        Positioned.fill(child: PinMap(controller: map, initial: _saved, onMoved: _moved, locateBottom: 270)),
-        SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 16, 0),
-            child: Row(children: [
-              if (Navigator.of(context).canPop())
-                Material(color: C.surface, shape: const CircleBorder(), elevation: 3, child: IconButton(tooltip: tr('Back'), onPressed: () => Navigator.pop(context), icon: const Icon(Icons.arrow_back_rounded, color: C.ink))),
-              if (Navigator.of(context).canPop()) const SizedBox(width: 8),
-              Expanded(
-                child: Material(
-                  color: C.surface,
+        Positioned.fill(child: PinMap(controller: map, initial: _saved, onMoved: _moved, locateBottom: 380, showLocate: false, pinLabel: 'Jars come here')),
+        // Positioned, so the Stack takes the whole screen (a plain child would size it to this bar).
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 16, 0),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  if (Navigator.of(context).canPop())
+                    Material(color: C.surface, shape: const CircleBorder(), elevation: 3, child: IconButton(tooltip: tr('Back'), onPressed: () => Navigator.pop(context), icon: const Icon(Icons.arrow_back_rounded, color: C.ink))),
+                  if (Navigator.of(context).canPop()) const SizedBox(width: 8),
+                  Expanded(
+                    child: Material(
+                      color: C.surface,
+                      elevation: 3,
+                      shadowColor: C.ink.withValues(alpha: 0.3),
+                      shape: const StadiumBorder(),
+                      child: InkWell(
+                        customBorder: const StadiumBorder(),
+                        onTap: _search,
+                        child: const SizedBox(
+                          height: 52,
+                          child: Row(children: [SizedBox(width: 18), Icon(Icons.search_rounded, color: C.muted), SizedBox(width: 10), Expanded(child: Tr('Search society, street or area', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: C.muted, fontSize: 15.5)))]),
+                        ),
+                      ),
+                    ),
+                  ),
+                ]),
+                const SizedBox(height: 10),
+                Material(
+                  color: C.teal,
                   elevation: 3,
                   shadowColor: C.ink.withValues(alpha: 0.3),
                   shape: const StadiumBorder(),
                   child: InkWell(
                     customBorder: const StadiumBorder(),
-                    onTap: _search,
-                    child: const SizedBox(
-                      height: 52,
-                      child: Row(children: [SizedBox(width: 18), Icon(Icons.search_rounded, color: C.muted), SizedBox(width: 10), Tr('Search area, street or society', style: TextStyle(color: C.muted, fontSize: 15.5))]),
+                    onTap: _locating ? null : _useLocation,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        _locating
+                            ? const SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                            : const Icon(Icons.my_location_rounded, size: 18, color: Colors.white),
+                        const SizedBox(width: 8),
+                        const Tr('Use my current location', style: TextStyle(fontWeight: FontWeight.w600, color: Colors.white, fontSize: 14.5)),
+                      ]),
                     ),
                   ),
                 ),
-              ),
-            ]),
+              ]),
+            ),
           ),
         ),
         Positioned(
@@ -125,15 +182,23 @@ class _SetHomeState extends State<SetHome> {
             child: SafeArea(
               top: false,
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 14),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
                   const Tr('Your jars come to', style: Tx.small),
                   const SizedBox(height: 2),
                   Tr(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.d(24)),
-                  if (sub.isNotEmpty) Tr(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.bodyMuted),
-                  const SizedBox(height: 10),
+                  if (line.isNotEmpty) Tr(line, maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.bodyMuted),
+                  const SizedBox(height: 12),
+                  Row(children: [
+                    _fact('Area', place?.sOrNull('area')),
+                    const SizedBox(width: 8),
+                    _fact('Pincode', place?.sOrNull('pincode')),
+                    const SizedBox(width: 8),
+                    _fact('Near', near.isEmpty ? null : near.first),
+                  ]),
+                  const SizedBox(height: 12),
                   SizedBox(
-                    height: 28,
+                    height: 30,
                     child: _looking
                         ? const Align(alignment: Alignment.centerLeft, child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)))
                         : place == null
@@ -143,7 +208,9 @@ class _SetHomeState extends State<SetHome> {
                                 : const Align(alignment: Alignment.centerLeft, child: Tag('No partner here yet. You can still save it.', tone: Tone.marigold)),
                   ),
                   const SizedBox(height: 12),
-                  Btn('Confirm this place', onTap: _at == null || _looking ? null : () async => push(context, AddressDetails(at: _at!, place: place ?? {}, editing: widget.editing))),
+                  Btn('Confirm and add flat number', onTap: _at == null || _looking ? null : () async => push(context, AddressDetails(at: _at!, place: place ?? {}, editing: widget.editing))),
+                  const SizedBox(height: 8),
+                  const Center(child: Tr('Area or pincode not right? You can fix it on the next step.', textAlign: TextAlign.center, style: Tx.small)),
                 ]),
               ),
             ),
@@ -194,7 +261,8 @@ class _PlaceSearch extends SearchDelegate<Json?> {
   }
 }
 
-/// Step 2: flat, floor, lift, name. Also used to edit the details later.
+/// Step 2: the full address, filled from the map where it can be, over a strip of the map.
+/// Also used to edit the details later.
 class AddressDetails extends StatefulWidget {
   const AddressDetails({super.key, this.at, this.place = const {}, this.editing = false});
   final LatLng? at;
@@ -204,41 +272,96 @@ class AddressDetails extends StatefulWidget {
   State<AddressDetails> createState() => _AddressDetailsState();
 }
 
+final _pincodeRe = RegExp(r'^[1-9]\d{5}$');
+
 class _AddressDetailsState extends State<AddressDetails> {
   late final Json me = session.me ?? {};
   late final Json? addr = me.m('address');
+  late final bool fresh = widget.at != null; // a new pin from the map
+  // With a plan running the locality can't change here (moving goes through support).
+  late final bool locked = !fresh && (me.m('plan') != null || me.m('request') != null);
+  Json get place => widget.place;
+  String? _from(String key) => fresh ? (place.sOrNull(key) ?? addr?.sOrNull(key)) : addr?.sOrNull(key);
+
+  late final LatLng? point = widget.at ?? (addr?.dOrNull('lat') != null ? LatLng(addr!.dOrNull('lat')!, addr!.dOrNull('lng')!) : null);
   late final name = TextEditingController(text: me.m('user')?.s('name') ?? '');
   late final flat = TextEditingController(text: addr?.s('flat') ?? '');
-  late final society = TextEditingController(text: widget.at != null ? (widget.place.sOrNull('society') ?? widget.place.s('road')) : (addr?.s('society') ?? ''));
-  late final landmark = TextEditingController(text: addr?.s('landmark') ?? '');
+  late final society = TextEditingController(text: _from('society') ?? '');
+  late final road = TextEditingController(text: _from('road') ?? '');
+  late String area = _from('area') ?? '';
+  late final pincode = TextEditingController(text: _from('pincode') ?? '');
+  late final List<String> nearby = place.strings('landmarks');
+  late final landmark = TextEditingController(text: addr?.sOrNull('landmark') ?? (fresh && nearby.isNotEmpty ? '${tr('Near')} ${nearby.first}' : ''));
+  late final note = TextEditingController(text: addr?.s('deliveryNote') ?? '');
+  late final String city = _from('city') ?? 'Surat';
+  late final String? mapPincode = fresh ? place.sOrNull('pincode') : null;
   final manager = TextEditingController();
   late int floor = addr?.i('floor') ?? 0;
   late bool lift = addr?.b('hasLift') ?? false;
   final errors = <String, String>{};
 
   int get upperFrom => me.m('config')?.i('upperFrom', 2) ?? 2;
+  bool get askName => !widget.editing || me.m('user')?.sOrNull('name') == null;
+
+  @override
+  void initState() {
+    super.initState();
+    for (final c in [flat, society, road, pincode]) {
+      c.addListener(_refresh);
+    }
+  }
+
+  void _refresh() => setState(() {});
+
+  @override
+  void dispose() {
+    for (final c in [name, flat, society, road, pincode, landmark, note, manager]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _pickArea() async {
+    final p = point;
+    if (p == null || locked) return;
+    final r = await pickArea(context, at: p, current: area, fromPin: fresh ? place.sOrNull('area') : null, pincode: pincode.text.trim());
+    if (r != null && mounted) {
+      setState(() {
+        area = r;
+        errors.remove('area');
+      });
+    }
+  }
 
   Future<void> _save() async {
     errors.clear();
-    if (name.text.trim().length < 2) errors['name'] = 'Enter your name';
+    if (askName && name.text.trim().length < 2) errors['name'] = 'Enter your name';
     if (flat.text.trim().isEmpty) errors['flat'] = 'Enter your flat or house number';
+    if (!locked) {
+      if (area.trim().length < 2) errors['area'] = 'Choose your area';
+      if (!_pincodeRe.hasMatch(pincode.text.trim())) errors['pincode'] = 'Enter a 6-digit pincode';
+    }
     if (manager.text.trim().isNotEmpty && !validPhone(manager.text)) errors['manager'] = 'Enter a 10-digit mobile number, or leave it empty';
     setState(() {});
-    if (errors.isNotEmpty) return;
+    if (errors.isNotEmpty) {
+      toast(errors.values.first);
+      return;
+    }
     final at = widget.at;
     final body = <String, dynamic>{
-      'name': name.text.trim(),
+      if (askName) 'name': name.text.trim(),
       'flat': flat.text.trim(),
       'landmark': landmark.text.trim(),
+      'deliveryNote': note.text.trim(),
       'floor': floor,
       'hasLift': lift,
-      if (at != null) ...{
-        'lat': at.latitude,
-        'lng': at.longitude,
+      if (at != null) ...{'lat': at.latitude, 'lng': at.longitude},
+      if (!locked) ...{
         'society': society.text.trim(),
-        'area': widget.place.sOrNull('area'),
-        'city': widget.place.sOrNull('city'),
-        'pincode': widget.place.sOrNull('pincode'),
+        'road': road.text.trim(),
+        'area': area.trim(),
+        'pincode': pincode.text.trim(),
+        'city': city,
       },
       if (manager.text.trim().isNotEmpty) 'managerPhone': manager.text.trim(),
     };
@@ -253,41 +376,357 @@ class _AddressDetailsState extends State<AddressDetails> {
         await enter();
       }
     } on ApiException catch (e) {
-      final field = switch (e.code) { 'name' => 'name', 'flat' => 'flat', 'not_manager' => 'manager', _ => '' };
-      if (field.isNotEmpty) {
-        setState(() => errors[field] = e.message);
-      } else {
-        toast(e.message);
-      }
+      final field = switch (e.code) { 'name' => 'name', 'flat' => 'flat', 'area' => 'area', 'pincode' => 'pincode', 'not_manager' => 'manager', _ => '' };
+      if (field.isNotEmpty) setState(() => errors[field] = e.message);
+      toast(e.message);
     }
+  }
+
+  void _change() {
+    if (fresh) {
+      Navigator.pop(context);
+    } else if (!locked) {
+      push(context, const SetHome(editing: true));
+    }
+  }
+
+  Widget _section(String title, {String? aside}) => Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Expanded(child: Tr(title, style: Tx.title)),
+          if (aside != null) Tr(aside, style: Tx.small),
+        ]),
+      );
+
+  Widget _box({required Widget child}) => Container(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+        decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(16), border: Border.all(color: C.line, width: 1.5)),
+        child: child,
+      );
+
+  Widget _fieldBox({required String label, required String value, bool required = false, String? error, VoidCallback? onTap, IconData? icon}) =>
+      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Tr(required ? '${tr(label)} *' : label, style: Tx.label),
+        const SizedBox(height: 6),
+        Material(
+          color: onTap == null ? C.paper : C.surface,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: error != null ? C.red : C.line, width: 1.5)),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: onTap,
+            child: SizedBox(
+              height: 56,
+              child: Row(children: [
+                const SizedBox(width: 16),
+                Expanded(child: Tr(value.isEmpty ? tr('Choose') : value, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 16.5, color: value.isEmpty ? C.muted : C.ink))),
+                if (icon != null) Icon(icon, color: C.muted, size: 20),
+                const SizedBox(width: 12),
+              ]),
+            ),
+          ),
+        ),
+        if (error != null) Padding(padding: const EdgeInsets.only(top: 6, left: 4), child: Tr(error, style: const TextStyle(color: C.redText, fontSize: 13.5))),
+      ]);
+
+  String get _preview {
+    final f = flat.text.trim();
+    final parts = [
+      f.isEmpty ? tr('[Flat no.]') : f,
+      society.text.trim(),
+      road.text.trim(),
+      area.trim(),
+      [city, pincode.text.trim()].where((x) => x.isNotEmpty).join(' '),
+    ].where((x) => x.isNotEmpty).toList();
+    final fl = floor == 0 ? tr('Ground floor') : tr('Floor $floor');
+    return '${parts.join(', ')} · $fl${lift ? ', ${tr('lift')}' : ''}';
   }
 
   @override
   Widget build(BuildContext context) {
-    final placeLine = widget.at != null
-        ? [widget.place.sOrNull('area'), widget.place.sOrNull('city'), widget.place.sOrNull('pincode')].whereType<String>().join(', ')
-        : [addr?.sOrNull('area'), addr?.sOrNull('pincode')].whereType<String>().join(', ');
+    final p = point;
+    final partners = fresh ? place.iOrNull('partners') : null;
+    final top = MediaQuery.of(context).padding.top;
+    final headTitle = society.text.trim().isNotEmpty ? society.text.trim() : (road.text.trim().isNotEmpty ? road.text.trim() : (area.isNotEmpty ? area : tr('Your map pin')));
+    final headSub = [area, [city, pincode.text.trim()].where((x) => x.isNotEmpty).join(' ')].where((x) => x.isNotEmpty && x != headTitle).join(', ');
+    final pinMismatch = mapPincode != null && _pincodeRe.hasMatch(pincode.text.trim()) && pincode.text.trim() != mapPincode;
     final hasManager = me.m('manager') != null;
-    return Screen(
-      title: widget.editing ? 'Address details' : 'A few details',
-      sub: placeLine,
-      children: [
-        if (!widget.editing || me.m('user')?.sOrNull('name') == null) Field(label: 'Your name', controller: name, required: true, hint: 'Full name', caps: TextCapitalization.words, error: errors['name']),
-        Field(label: 'Flat or house number', controller: flat, required: true, hint: 'e.g. B-204', error: errors['flat']),
-        if (widget.at != null) Field(label: 'Society or building', controller: society, hint: 'e.g. Om Residency', caps: TextCapitalization.words),
-        Field(label: 'Landmark', controller: landmark, hint: 'Near…, opposite…', caps: TextCapitalization.sentences),
-        Row(children: [
-          const Expanded(child: Tr('Floor', style: Tx.strong)),
-          Counter(value: floor, min: 0, max: 40, onChanged: (v) => setState(() => floor = v)),
+
+    final form = <Widget>[
+      // Where the pin is, with a way back to the map.
+      Box(
+        padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+        radius: 18,
+        child: Row(children: [
+          Container(width: 40, height: 40, decoration: const BoxDecoration(color: C.tealTint, shape: BoxShape.circle), child: const Icon(Icons.place_outlined, color: C.tealDeep, size: 21)),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Tr(headTitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.strong),
+              if (headSub.isNotEmpty) Tr(headSub, maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.small),
+            ]),
+          ),
+          if (fresh || !locked)
+            OutlinedButton(
+              onPressed: _change,
+              style: OutlinedButton.styleFrom(foregroundColor: C.ink, side: const BorderSide(color: C.ink, width: 1.5), shape: const StadiumBorder(), minimumSize: const Size(0, 42)),
+              child: Tr(fresh ? 'Change' : 'Move pin', style: const TextStyle(fontWeight: FontWeight.w700)),
+            ),
         ]),
-        if (floor == 0) const P('Ground floor'),
-        SwitchRow(title: 'Building has a lift', sub: 'From floor $upperFrom without a lift, the upper-floor price applies.', value: lift, onChanged: (v) => setState(() => lift = v)),
-        if (!hasManager) ...[
-          PhoneField(controller: manager, label: 'JalLink team member who helped you', error: errors['manager'], help: 'Optional. Their mobile number, so they can help you later.'),
-        ],
-        if (widget.editing && session.me?.m('plan') != null) const Note('Floor and lift changes apply to the price from your next plan.'),
+      ),
+      const SizedBox(height: 8),
+      Tr(widget.editing ? 'Address details' : 'Complete your address', style: Tx.d(26)),
+      Tr(fresh ? 'We filled what the map knows. Add your flat number and check the rest.' : 'Partners use this to reach your door.', style: Tx.bodyMuted),
+
+      _section('Your home'),
+      Field(label: 'Flat or house number', controller: flat, required: true, hint: 'e.g. B-204', error: errors['flat'], autofocus: fresh && flat.text.isEmpty),
+      if (locked)
+        _fieldBox(label: 'Society or building', value: society.text)
+      else
+        Field(label: 'Society or building', controller: society, hint: 'e.g. Om Residency', caps: TextCapitalization.words),
+      Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Expanded(
+          child: _box(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Tr('Floor', style: Tx.small),
+              const SizedBox(height: 6),
+              Row(children: [
+                RoundBtn(Icons.remove_rounded, label: 'One floor down', size: 38, onTap: floor > 0 ? () => setState(() => floor--) : null),
+                Expanded(child: Tr(floor == 0 ? 'Ground' : '$floor', textAlign: TextAlign.center, style: Tx.d(floor == 0 ? 17 : 22))),
+                RoundBtn(Icons.add_rounded, label: 'One floor up', filled: true, size: 38, onTap: floor < 40 ? () => setState(() => floor++) : null),
+              ]),
+            ]),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: _box(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Tr('Lift in building', style: Tx.small),
+              const SizedBox(height: 6),
+              Seg<bool>(options: const [(true, 'Yes'), (false, 'No')], value: lift, onChanged: (v) => setState(() => lift = v)),
+            ]),
+          ),
+        ),
+      ]),
+      if (floor >= upperFrom && !lift) const P('No lift from this floor, so the upper-floor price applies.', size: 13.5),
+
+      _section('Locality', aside: locked ? null : (fresh ? 'Filled from the map, edit if wrong' : null)),
+      if (locked) ...[
+        _fieldBox(label: 'Street or road', value: road.text),
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(child: _fieldBox(label: 'Area', value: area)),
+          const SizedBox(width: 10),
+          Expanded(child: _fieldBox(label: 'Pincode', value: pincode.text)),
+        ]),
+        const Note('You have a plan running, so the locality can’t change here. Moving home? Account › My address › Tell JalLink I’m moving.'),
+      ] else ...[
+        Field(label: 'Street or road', controller: road, hint: 'e.g. Palanpur Patiya Road', caps: TextCapitalization.words),
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(child: _fieldBox(label: 'Area', value: area, required: true, error: errors['area'], onTap: p == null ? null : _pickArea, icon: Icons.expand_more_rounded)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Field(
+              label: 'Pincode',
+              controller: pincode,
+              required: true,
+              hint: '395009',
+              keyboard: TextInputType.number,
+              maxLength: 6,
+              formatters: [FilteringTextInputFormatter.digitsOnly],
+              error: errors['pincode'],
+              onChanged: (_) => errors.remove('pincode'),
+            ),
+          ),
+        ]),
+        if (pinMismatch) Note('The map shows $mapPincode for this pin. Check the pincode before saving.', tone: Tone.marigold),
       ],
-      bottom: Btn(widget.editing ? 'Save' : 'Save and continue', onTap: _save),
+      Field(label: 'Landmark', controller: landmark, hint: 'Near…, opposite…', caps: TextCapitalization.sentences),
+      if (nearby.isNotEmpty) ...[
+        const Tr('Nearby, tap to use', style: Tx.small),
+        Pills<String>(
+          options: [for (final n in nearby) (n, n)],
+          selected: {for (final n in nearby) if (landmark.text.trim() == '${tr('Near')} $n') n},
+          onTap: (n) => setState(() => landmark.text = '${tr('Near')} $n'),
+        ),
+      ],
+      _box(
+        child: Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Tr('City', style: Tx.small),
+              Tr(city, style: Tx.strong),
+            ]),
+          ),
+          const Icon(Icons.lock_outline_rounded, size: 18, color: C.muted),
+        ]),
+      ),
+
+      _section('About you'),
+      if (askName) Field(label: 'Your name', controller: name, required: true, hint: 'Full name', caps: TextCapitalization.words, error: errors['name']),
+      Field(label: 'Note for the delivery partner', controller: note, hint: 'e.g. Call at the gate', caps: TextCapitalization.sentences, maxLength: 120),
+      if (!hasManager && !widget.editing)
+        PhoneField(controller: manager, label: 'JalLink team member who helped you', error: errors['manager'], help: 'Optional. Their mobile number, so they can help you later.'),
+      if (widget.editing && me.m('plan') != null) const Note('Floor and lift changes apply to the price from your next plan.'),
+    ];
+
+    return Scaffold(
+      backgroundColor: C.paper,
+      body: Stack(children: [
+        if (p != null)
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 250 + top,
+            child: IgnorePointer(child: StaticMap(point: p, height: 250 + top, zoom: 17, radius: 0)),
+          ),
+        Positioned.fill(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.only(top: (p != null ? 200 : 60) + top),
+            child: Container(
+              constraints: BoxConstraints(minHeight: MediaQuery.of(context).size.height - 200 - top),
+              decoration: const BoxDecoration(color: C.paper, borderRadius: BorderRadius.vertical(top: Radius.circular(28)), boxShadow: [BoxShadow(blurRadius: 16, color: Color(0x2210302E))]),
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 24),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Center(child: Container(width: 40, height: 4, margin: const EdgeInsets.only(bottom: 12), decoration: BoxDecoration(color: C.line, borderRadius: BorderRadius.circular(2)))),
+                for (var i = 0; i < form.length; i++) ...[if (i > 0) const SizedBox(height: 12), form[i]],
+              ]),
+            ),
+          ),
+        ),
+        Positioned(
+          top: top + 10,
+          left: 12,
+          right: 12,
+          child: Row(children: [
+            Material(color: C.surface, shape: const CircleBorder(), elevation: 3, child: IconButton(tooltip: tr('Back'), onPressed: () => Navigator.pop(context), icon: const Icon(Icons.arrow_back_rounded, color: C.ink))),
+            const Spacer(),
+            if (partners != null)
+              Material(
+                color: C.surface,
+                elevation: 3,
+                shape: const StadiumBorder(),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(partners > 0 ? Icons.check_rounded : Icons.schedule_rounded, size: 16, color: partners > 0 ? C.leafText : C.marigoldDeep),
+                    const SizedBox(width: 5),
+                    Tr(partners == 0 ? 'No partner here yet' : (partners == 1 ? '1 partner delivers here' : '$partners partners deliver here'),
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: partners > 0 ? C.leafText : C.marigoldDeep)),
+                  ]),
+                ),
+              ),
+          ]),
+        ),
+      ]),
+      bottomNavigationBar: Container(
+        decoration: const BoxDecoration(color: C.surface, border: Border(top: BorderSide(color: C.line))),
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Padding(padding: EdgeInsets.only(top: 2), child: Icon(Icons.place_outlined, size: 18, color: C.teal)),
+                const SizedBox(width: 8),
+                Expanded(child: Tr(_preview, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, color: C.ink, height: 1.35))),
+              ]),
+              const SizedBox(height: 10),
+              Btn(widget.editing ? 'Save' : 'Save address', onTap: _save),
+            ]),
+          ),
+        ),
+      ),
     );
   }
+}
+
+/// Bottom sheet to choose the area: the map's answer, named places nearby and areas partners serve,
+/// each with how many partners deliver there. The person can also type an area that isn't listed.
+Future<String?> pickArea(BuildContext context, {required LatLng at, required String current, String? fromPin, String pincode = ''}) {
+  final q = Uri(queryParameters: {'lat': '${at.latitude}', 'lng': '${at.longitude}', if (fromPin != null) 'area': fromPin, if (pincode.isNotEmpty) 'pincode': pincode}).query;
+  final future = api.get('/geo/areas?$q');
+  final typed = TextEditingController();
+  return showModalBottomSheet<String>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (ctx) => Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+      child: SizedBox(
+        height: MediaQuery.of(ctx).size.height * 0.78,
+        child: StatefulBuilder(
+          builder: (ctx, setSheet) => Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Tr('Choose your area', style: Tx.d(22)),
+              const SizedBox(height: 12),
+              TextField(
+                controller: typed,
+                autofocus: false,
+                textCapitalization: TextCapitalization.words,
+                onChanged: (_) => setSheet(() {}),
+                style: const TextStyle(fontSize: 16.5, color: C.ink),
+                decoration: InputDecoration(hintText: tr('Type your area'), prefixIcon: const Icon(Icons.search_rounded, color: C.muted)),
+              ),
+              const SizedBox(height: 8),
+              Expanded(
+                child: FutureBuilder<Json>(
+                  future: future,
+                  builder: (ctx, snap) {
+                    final t = typed.text.trim();
+                    final all = snap.data?.l('areas') ?? const <Json>[];
+                    final list = t.isEmpty ? all : all.where((a) => a.s('name').toLowerCase().contains(t.toLowerCase())).toList();
+                    final exact = all.any((a) => a.s('name').toLowerCase() == t.toLowerCase());
+                    return ListView(children: [
+                      if (snap.connectionState != ConnectionState.done) const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator())),
+                      for (final a in list) _areaRow(ctx, a, current),
+                      if (t.length >= 2 && !exact)
+                        ListTile(
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                          leading: const Icon(Icons.add_location_alt_outlined, color: C.teal),
+                          title: Tr('Use “$t”', style: Tx.strong),
+                          subtitle: const Tr('Saved as you typed it. A team member checks new areas.', style: Tx.small),
+                          onTap: () => Navigator.pop(ctx, t),
+                        ),
+                      if (snap.connectionState == ConnectionState.done && all.isEmpty && t.length < 2)
+                        const Padding(padding: EdgeInsets.all(16), child: P('No areas found near this pin. Type your area above.')),
+                    ]);
+                  },
+                ),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+Widget _areaRow(BuildContext ctx, Json a, String current) {
+  final name = a.s('name');
+  final n = a.i('partners');
+  final picked = name.toLowerCase() == current.trim().toLowerCase();
+  final sub = switch (a.s('source')) { 'pin' => 'From your map pin', 'near' => 'Nearby', _ => 'Partners deliver in this area' };
+  return Material(
+    color: C.surface,
+    child: InkWell(
+      onTap: () => Navigator.pop(ctx, name),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+        decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: C.line))),
+        child: Row(children: [
+          Icon(picked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded, color: picked ? C.ink : C.line, size: 24),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Tr(name, style: TextStyle(fontSize: 16, fontWeight: picked ? FontWeight.w700 : FontWeight.w600, color: C.ink)),
+              Tr(sub, style: Tx.small),
+            ]),
+          ),
+          Tag(n == 0 ? 'No partner yet' : (n == 1 ? '1 partner' : '$n partners'), tone: n == 0 ? Tone.marigold : Tone.leaf),
+        ]),
+      ),
+    ),
+  );
 }

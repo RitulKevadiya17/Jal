@@ -72,7 +72,7 @@ class AreaCircle {
 
 /// Full map with a fixed pin in the middle: the person moves the map under the pin.
 class PinMap extends StatefulWidget {
-  const PinMap({super.key, required this.controller, this.initial, this.onMoved, this.circles = const [], this.previewRadiusM, this.showPin = true, this.locateBottom = 24, this.zoom = 16});
+  const PinMap({super.key, required this.controller, this.initial, this.onMoved, this.circles = const [], this.previewRadiusM, this.showPin = true, this.locateBottom = 24, this.zoom = 16, this.showLocate = true, this.pinLabel});
   final MapController controller;
   final LatLng? initial;
   final ValueChanged<LatLng>? onMoved;
@@ -81,6 +81,10 @@ class PinMap extends StatefulWidget {
   final bool showPin;
   final double locateBottom;
   final double zoom;
+  /// The round "My location" button (screens with their own location button turn it off).
+  final bool showLocate;
+  /// A short label in a bubble above the pin ("Jars come here").
+  final String? pinLabel;
   @override
   State<PinMap> createState() => _PinMapState();
 }
@@ -131,7 +135,7 @@ class _PinMapState extends State<PinMap> {
           if (circles.isNotEmpty) CircleLayer(circles: circles),
         ],
       ),
-      if (widget.showPin)
+      if (widget.showPin && widget.pinLabel == null)
         const IgnorePointer(
           child: Center(
             child: Padding(
@@ -140,6 +144,29 @@ class _PinMapState extends State<PinMap> {
             ),
           ),
         ),
+      // With a label: bubble (44 high) + 6 gap + pin (50) above the centre, so the pin's tip stays on it.
+      if (widget.showPin && widget.pinLabel != null)
+        IgnorePointer(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 96),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Container(
+                  height: 44,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(12), boxShadow: const [BoxShadow(blurRadius: 10, color: Color(0x4410302E))]),
+                  child: Column(mainAxisAlignment: MainAxisAlignment.center, mainAxisSize: MainAxisSize.min, children: [
+                    Tr(widget.pinLabel!, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Colors.white, height: 1.1)),
+                    const Tr('Move the map to adjust', style: TextStyle(fontSize: 11.5, color: C.inkSoft, height: 1.2)),
+                  ]),
+                ),
+                const SizedBox(height: 6),
+                const _Pin(),
+              ]),
+            ),
+          ),
+        ),
+      if (widget.showLocate)
       Positioned(
         right: 14,
         bottom: widget.locateBottom,
@@ -205,15 +232,15 @@ class _PinPainter extends CustomPainter {
 
 /// Small map that can't be moved, with a pin (a delivery stop, an area).
 class StaticMap extends StatelessWidget {
-  const StaticMap({super.key, required this.point, this.height = 150, this.zoom = 16, this.radiusM});
+  const StaticMap({super.key, required this.point, this.height = 150, this.zoom = 16, this.radiusM, this.radius = 20});
   final LatLng point;
-  final double height, zoom;
+  final double height, zoom, radius;
   final double? radiusM;
   @override
   Widget build(BuildContext context) => SizedBox(
         height: height,
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(radius),
           child: FlutterMap(
             options: MapOptions(initialCenter: point, initialZoom: zoom, interactionOptions: const InteractionOptions(flags: InteractiveFlag.none)),
             children: [

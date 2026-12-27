@@ -128,6 +128,8 @@ CF_IPS=$( (curl -fsS https://www.cloudflare.com/ips-v4; echo; curl -fsS https://
 [ -n "$CF_IPS" ] || CF_IPS="private_ranges"
 sed -e "s/{{DOMAIN}}/$DOMAIN/g" -e "s/{{EMAIL}}/$EMAIL/g" -e "s#{{CF_IPS}}#$CF_IPS#" "$APP_DIR/deploy/Caddyfile" > /etc/caddy/Caddyfile
 caddy validate --config /etc/caddy/Caddyfile >/dev/null || die "The https settings are not valid. Check /etc/caddy/Caddyfile"
+# The check above runs as root and can create the log file as root; Caddy runs as its own user.
+install -d -o caddy -g caddy /var/log/caddy; chown -R caddy:caddy /var/log/caddy
 systemctl reload caddy || systemctl restart caddy
 
 say "Backups: every hour on this server, plus an encrypted copy away from the server"

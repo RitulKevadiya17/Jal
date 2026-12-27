@@ -294,7 +294,7 @@ async function deleteAccount(t, userId) {
   const bal = await creditBalance(t, userId);
   if (bal) await t.query(`INSERT INTO credit_ledger(customer_id, amount, kind, note) VALUES ($1,$2,'adjust','Account deleted')`, [userId, -bal]);
   await t.query(`UPDATE partner_members SET status = 'removed' WHERE user_id = $1`, [userId]);
-  await t.query(`UPDATE customers SET lat = NULL, lng = NULL, society = NULL, flat = NULL, landmark = NULL, area = NULL, pincode = NULL WHERE user_id = $1`, [userId]);
+  await t.query(`UPDATE customers SET lat = NULL, lng = NULL, society = NULL, flat = NULL, road = NULL, landmark = NULL, area = NULL, pincode = NULL, delivery_note = NULL WHERE user_id = $1`, [userId]);
   await t.query(`UPDATE users SET status = 'deleted', deleted_at = now(), name = NULL, email = NULL, emergency_phone = NULL WHERE id = $1`, [userId]);
   await t.query('DELETE FROM devices WHERE user_id = $1', [userId]);
   await t.query('DELETE FROM waitlist WHERE user_id = $1', [userId]);

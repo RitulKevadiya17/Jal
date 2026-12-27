@@ -99,7 +99,15 @@ async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }
   // ---------------- Levels: Direct can't; C3 Benefits gets one from C1
   await fails('not_benefits', 'POST', '/levels/give', { phone: '9000000201' }, C2);
   const C3 = await login('9000000203', 'customer');
-  await ok('PUT', '/me/address', { name: 'Hardik', lat: 21.199, lng: 72.799, flat: 'C-5', area: 'Adajan', floor: 1 }, C3);
+  // A new address needs an area and a 6-digit pincode (they decide which partners can serve it).
+  await fails('pincode', 'PUT', '/me/address', { name: 'Hardik', lat: 21.199, lng: 72.799, flat: 'C-5', area: 'Adajan', floor: 1 }, C3);
+  await fails('pincode', 'PUT', '/me/address', { name: 'Hardik', lat: 21.199, lng: 72.799, flat: 'C-5', area: 'Adajan', pincode: '39500', floor: 1 }, C3);
+  await fails('area', 'PUT', '/me/address', { name: 'Hardik', lat: 21.199, lng: 72.799, flat: 'C-5', area: ' ', pincode: '395009', floor: 1 }, C3);
+  await ok('PUT', '/me/address', { name: 'Hardik', lat: 21.199, lng: 72.799, flat: 'C-5', road: '  Palanpur   Patiya Road ', area: 'Adajan', pincode: '395009', floor: 1, deliveryNote: 'Call at the gate' }, C3);
+  const me3 = await ok('GET', '/me', null, C3);
+  assert.strictEqual(me3.address.road, 'Palanpur Patiya Road');
+  assert.strictEqual(me3.address.deliveryNote, 'Call at the gate');
+  assert.strictEqual(me3.address.pincode, '395009');
   const r3 = await ok('POST', '/plans', { partnerId: pid, bottles: 14, schedule: 'daily', slot: 'morning', mode: 'benefits' }, C3);
   assert.strictEqual(r3.payment.amount, 28000 + 4200 + 1000);
   await ok('POST', `/payments/${r3.payment.id}/confirm`, {}, C3);

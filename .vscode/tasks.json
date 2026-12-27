@@ -220,6 +220,57 @@
         }
       },
       "problemMatcher": []
+    },
+    {
+      "label": "18. JalLink: save phone log",
+      "detail": "Opens JalLink on the phone (USB cable), waits 15 seconds, then saves the phone's log to phone-log.txt.",
+      "type": "shell",
+      "command": "adb logcat -c; adb shell am force-stop in.jallink.jallink; adb shell monkey -p in.jallink.jallink 1 | Out-Null; Start-Sleep 15; adb logcat -d *>&1 | Out-File -Encoding utf8 ..\\phone-log.txt; Write-Host 'Saved phone-log.txt'",
+      "options": {
+        "cwd": "${workspaceFolder}/mobile",
+        "shell": {
+          "executable": "powershell.exe",
+          "args": [
+            "-NoProfile",
+            "-Command"
+          ]
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "19. JalLink: find errors on phone (debug, online)",
+      "detail": "Runs a debug build on the phone (USB) against the live server. Errors show red on the phone and go to debug-log.txt.",
+      "type": "shell",
+      "command": "$u = (Get-Content -Raw api_url.txt).Trim(); flutter run --debug --dart-define=API_URL=$u *>&1 | Tee-Object -FilePath ..\\debug-log.txt",
+      "options": {
+        "cwd": "${workspaceFolder}/mobile",
+        "shell": {
+          "executable": "powershell.exe",
+          "args": [
+            "-NoProfile",
+            "-Command"
+          ]
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "20. JalLink: save phone screen layout",
+      "detail": "Saves what is on the phone screen right now (sizes and texts, USB cable) to phone-screen.txt.",
+      "type": "shell",
+      "command": "& { adb shell uiautomator dump /sdcard/jl-ui.xml; adb shell cat /sdcard/jl-ui.xml; adb shell rm /sdcard/jl-ui.xml; adb shell dumpsys window windows | Select-String -Pattern 'mCurrentFocus|InputMethod|jallink|mFrame|mVisibleInsets|mContentInsets|Requested w' ; adb shell dumpsys input_method | Select-String -Pattern 'mInputShown|mWindowVisible|mIsInputViewShown' ; adb shell wm size; adb shell wm density } *>&1 | Out-File -Encoding utf8 ..\\phone-screen.txt; Write-Host 'Saved phone-screen.txt'",
+      "options": {
+        "cwd": "${workspaceFolder}/mobile",
+        "shell": {
+          "executable": "powershell.exe",
+          "args": [
+            "-NoProfile",
+            "-Command"
+          ]
+        }
+      },
+      "problemMatcher": []
     }
   ]
 }

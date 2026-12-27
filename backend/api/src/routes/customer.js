@@ -77,7 +77,7 @@ module.exports = ({ db, route, core }) => {
     const lastEnded = !plan && !req ? await db.one(`SELECT p.id, p.status, p.end_reason, p.partner_id FROM plans p WHERE p.customer_id = $1 AND p.status IN ('declined','expired') AND p.created_at > now() - interval '2 days' ORDER BY created_at DESC LIMIT 1`, [user.id]) : null;
     return {
       user: { id: user.id, name: user.name, phone: user.phone, email: user.email, emergencyPhone: user.emergency_phone },
-      address: customer.lat != null ? { lat: customer.lat, lng: customer.lng, society: customer.society, flat: customer.flat, landmark: customer.landmark, area: customer.area, city: customer.city, pincode: customer.pincode, floor: customer.floor, hasLift: customer.has_lift } : null,
+      address: customer.lat != null ? { lat: customer.lat, lng: customer.lng, society: customer.society, flat: customer.flat, road: customer.road, landmark: customer.landmark, area: customer.area, city: customer.city, pincode: customer.pincode, floor: customer.floor, hasLift: customer.has_lift, deliveryNote: customer.delivery_note } : null,
       mode: customer.mode, credit: await core.creditBalance(db, user.id), manager, notify: customer.notify,
       plan: await planDto(db, plan, customer), queued: queued ? { id: queued.id, bottles: queued.bottles } : null, request,
       lastDeclined: lastEnded ? { planId: lastEnded.id, status: lastEnded.status, partner: await partnerCard(db, lastEnded.partner_id) } : null,
@@ -96,7 +96,9 @@ module.exports = ({ db, route, core }) => {
     return { ok: true };
   });
 
-  // One address. While a plan runs, only the details (flat, landmark, floor) can change; moving goes through support.
+  // One address. While a plan runs, only the details (flat, landmark, floor, note) can change; moving
+  // goes through support. Area and pincode decide which partners can serve the customer (with the
+  // map pin), so a new address needs both.
   route('PUT', '/me/address', 'customer', async ({ user, customer, body }) => {
     const s = await S();
     const plan = await currentPlan(db, user.id) || await pendingRequest(db, user.id);
@@ -104,17 +106,27 @@ module.exports = ({ db, route, core }) => {
     const moving = body.lat != null && (customer.lat == null || L.distanceM(customer.lat, customer.lng, lat, lng) > 150);
     if (moving && plan) throw conflict('plan_running', 'You have a plan running. Contact JalLink support to move your deliveries to a new address.');
     if (body.lat != null && !(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) throw bad('pin', 'Bad map position');
-    const flat = String(body.flat ?? customer.flat ?? '').trim();
+    const text = (v, max) => (v == null ? null : String(v).replace(/\s+/g, ' ').trim().slice(0, max) || null);
+    const flat = text(body.flat ?? customer.flat, 40);
     if (!flat) throw bad('flat', 'Enter your flat or house number');
     const floor = Math.max(0, Math.min(60, Number(body.floor ?? customer.floor) || 0));
-    if (plan && (floor !== customer.floor || !!body.hasLift !== customer.has_lift) && body.floor != null) {
-      // Floor or lift changes the price; it applies from the next plan.
+    // Locality (society, road, area, pincode): free to change when no plan runs.
+    const canPlace = moving || !plan || customer.area == null;
+    const pick = (key, col, max) => (canPlace && body[key] !== undefined ? text(body[key], max) : customer[col]);
+    const society = pick('society', 'society', 80), road = pick('road', 'road', 80), area = pick('area', 'area', 60);
+    const pincode = canPlace && body.pincode !== undefined ? String(body.pincode ?? '').replace(/\s/g, '') || null : customer.pincode;
+    if (pincode && !/^[1-9]\d{5}$/.test(pincode)) throw bad('pincode', 'Enter a 6-digit pincode');
+    if (canPlace && (moving || body.area !== undefined || body.pincode !== undefined)) {
+      if (!area || area.length < 2) throw bad('area', 'Choose your area');
+      if (!pincode) throw bad('pincode', 'Enter a 6-digit pincode');
     }
-    await db.query(`UPDATE customers SET lat = $2, lng = $3, society = $4, flat = $5, landmark = $6, area = $7, city = $8, pincode = $9, floor = $10, has_lift = $11 WHERE user_id = $1`,
-      [user.id, moving ? lat : customer.lat ?? lat, moving ? lng : customer.lng ?? lng,
-        moving || customer.society == null ? (body.society || null) : customer.society, flat, body.landmark ?? customer.landmark,
-        moving || customer.area == null ? (body.area || null) : customer.area, moving || customer.city == null ? (body.city || s.city) : customer.city,
-        moving || customer.pincode == null ? (body.pincode || null) : customer.pincode, floor, body.hasLift != null ? !!body.hasLift : customer.has_lift]);
+    const city = canPlace && body.city ? text(body.city, 60) : (customer.city || s.city);
+    await db.query(`UPDATE customers SET lat = $2, lng = $3, society = $4, flat = $5, landmark = $6, area = $7, city = $8, pincode = $9, floor = $10, has_lift = $11,
+        road = $12, delivery_note = $13 WHERE user_id = $1`,
+      [user.id, moving ? lat : customer.lat ?? lat, moving ? lng : customer.lng ?? lng, society, flat,
+        body.landmark !== undefined ? text(body.landmark, 80) : customer.landmark, area, city, pincode, floor,
+        body.hasLift != null ? !!body.hasLift : customer.has_lift, road,
+        body.deliveryNote !== undefined ? text(body.deliveryNote, 120) : customer.delivery_note]);
     if (body.name) await db.query('UPDATE users SET name = $2 WHERE id = $1', [user.id, String(body.name).trim().slice(0, 80)]);
     if (body.managerPhone) await linkManager(user, body.managerPhone);
     return { ok: true };
@@ -133,10 +145,36 @@ module.exports = ({ db, route, core }) => {
   route('GET', '/geo/reverse', 'user', async ({ query }) => {
     const lat = Number(query.lat), lng = Number(query.lng);
     if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180) || (lat === 0 && lng === 0)) throw bad('pin', 'Bad map position');
-    let a;
-    try { a = await geo.reverseGeocode(lat, lng); } catch (e) { console.error('reverse geocode', e.message); a = { society: '', road: '', area: '', city: '', pincode: '', label: '' }; }
+    const empty = { society: '', road: '', area: '', city: '', pincode: '', label: '' };
+    const [a, near] = await Promise.all([
+      geo.reverseGeocode(lat, lng).catch((e) => { console.error('reverse geocode', e.message); return empty; }),
+      geo.landmarks(lat, lng),
+    ]);
     const partners = (await core.matchPartners(db, { lat, lng, pincode: a.pincode, area: a.area, floor: 0, has_lift: true })).length;
-    return { ...a, partners };
+    return { ...a, landmarks: near.map((x) => x.name), partners };
+  });
+  // Areas to choose from for a pin: the map's own answer, named places nearby and the areas partners
+  // serve, each with how many partners would deliver there.
+  route('GET', '/geo/areas', 'user', async ({ query }) => {
+    const lat = Number(query.lat), lng = Number(query.lng);
+    if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180) || (lat === 0 && lng === 0)) throw bad('pin', 'Bad map position');
+    const pincode = /^[1-9]\d{5}$/.test(String(query.pincode || '')) ? String(query.pincode) : '';
+    const fromPin = String(query.area || '').trim().slice(0, 60);
+    const near = await geo.areasNear(lat, lng);
+    const served = await db.many(`SELECT DISTINCT trim(a.area_name) AS name FROM areas a JOIN partners p ON p.id = a.partner_id
+      WHERE a.active AND p.status = 'approved' AND a.kind = 'area' AND coalesce(trim(a.area_name), '') <> ''`);
+    const list = [], seen = new Set();
+    const add = (name, source, distanceM = null) => {
+      const k = name.toLowerCase();
+      if (!name || seen.has(k) || list.length >= 15) return;
+      seen.add(k);
+      list.push({ name, source, distanceM });
+    };
+    if (fromPin) add(fromPin, 'pin');
+    for (const x of near) add(x.name, 'near', x.distanceM);
+    for (const x of served) add(x.name, 'served');
+    for (const x of list) x.partners = (await core.matchPartners(db, { lat, lng, pincode, area: x.name, floor: 0, has_lift: true })).length;
+    return { areas: list };
   });
   route('GET', '/geo/search', 'user', async ({ query }) => geo.search(query));
 

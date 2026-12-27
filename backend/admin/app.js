@@ -272,7 +272,7 @@
         <h2>Plans</h2>${table(['Partner', 'Plan', 'Status', 'Dates', 'Price'], r.plans.map((p) => `<tr><td>${esc(p.business_name)}</td><td>${p.bottles_used} of ${p.bottles} used<small>${esc(scheduleText(p.schedule))} · ${p.per_delivery} a time</small></td><td>${String(p.start_date) >= '2999' ? chip('Next, after this plan', '') : st(p.status)}</td><td>${String(p.start_date) >= '2999' ? '—' : dt(p.start_date, false) + ' – ' + dt(p.valid_till, false)}<small>${p.pause_days_used ? p.pause_days_used + ' pause days used' : ''}</small></td><td class="num">${rupee(p.price)}/bottle</td></tr>`), 'No plans yet.')}
         <h2>Levels</h2>${table(['With', 'Direction', 'Status'], r.levels.map((l) => `<tr><td>${esc(l.gives ? l.receiver : l.giver)}</td><td>${l.gives ? 'Gives to them' : 'Receives from them'}</td><td>${st(l.status)}</td></tr>`), c.mode === 'benefits' ? 'No levels yet.' : 'Levels are only for JalLink Benefits.')}
       </div><div class="side">
-        <div class="card"><p class="k">Address</p><p class="s" style="color:var(--ink)">${esc([c.flat, c.society].filter(Boolean).join(', ') || '—')}</p><p class="s">${esc([c.landmark, c.area, c.pincode].filter(Boolean).join(', '))}</p><p class="s">Floor ${c.floor ?? '—'} · ${c.has_lift ? 'lift' : 'no lift'}</p></div>
+        <div class="card"><p class="k">Address</p><p class="s" style="color:var(--ink)">${esc([c.flat, c.society].filter(Boolean).join(', ') || '—')}</p><p class="s">${esc([c.road, c.landmark, c.area, c.pincode].filter(Boolean).join(', '))}</p><p class="s">Floor ${c.floor ?? '—'} · ${c.has_lift ? 'lift' : 'no lift'}</p>${c.delivery_note ? `<p class="s">Note: ${esc(c.delivery_note)}</p>` : ''}</div>
         <div class="card"><p class="k">Level credit</p><p class="v num">${rupee(r.credit)}</p><p class="s">Used automatically on the next plan</p></div>
         <div class="card"><p class="k">Manager</p><p class="s" style="color:var(--ink)">${esc(c.manager || 'Not linked')}</p></div>
       </div></div>`;
@@ -295,7 +295,7 @@
     on('[data-a=address]', async (b) => {
       const f = await ask({ title: 'Change address', text: 'Paste the map position from Google Maps (long-press the home, copy “lat, lng”). If the current partner doesn’t deliver there, choose a new one.', ok: 'Save address', fields: [
         { name: 'pos', label: 'Map position (lat, lng)', placeholder: '21.1959, 72.7933', required: true }, { name: 'flat', label: 'Flat / house' }, { name: 'society', label: 'Society / building' },
-        { name: 'landmark', label: 'Landmark' }, { name: 'area', label: 'Area' }, { name: 'pincode', label: 'Pincode' }, { name: 'floor', label: 'Floor', type: 'number' },
+        { name: 'road', label: 'Street / road' }, { name: 'landmark', label: 'Landmark' }, { name: 'area', label: 'Area' }, { name: 'pincode', label: 'Pincode' }, { name: 'deliveryNote', label: 'Note for the partner' }, { name: 'floor', label: 'Floor', type: 'number' },
         { name: 'hasLift', label: 'Lift', type: 'select', options: [['', 'Keep as is'], ['true', 'Has lift'], ['false', 'No lift']] }] });
       if (!f) return;
       const [lat, lng] = f.pos.split(',').map((x) => Number(x.trim()));

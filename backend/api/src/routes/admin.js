@@ -130,8 +130,10 @@ module.exports = ({ db, route, core, can }) => {
   route('POST', '/admin/customers/:id/address', 'admin:customers', async ({ admin, params, body }) => db.tx(async (t) => {
     const lat = Number(body.lat), lng = Number(body.lng);
     if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) throw bad('pin', 'Bad map position');
-    await t.query(`UPDATE customers SET lat = $2, lng = $3, society = $4, flat = $5, area = $6, pincode = $7, landmark = $8, floor = COALESCE($9, floor), has_lift = COALESCE($10, has_lift) WHERE user_id = $1`,
-      [params.id, lat, lng, body.society || null, body.flat || null, body.area || null, body.pincode || null, body.landmark || null, body.floor ?? null, body.hasLift ?? null]);
+    await t.query(`UPDATE customers SET lat = $2, lng = $3, society = $4, flat = $5, area = $6, pincode = $7, landmark = $8, floor = COALESCE($9, floor), has_lift = COALESCE($10, has_lift),
+        road = $11, delivery_note = $12 WHERE user_id = $1`,
+      [params.id, lat, lng, body.society || null, body.flat || null, body.area || null, body.pincode || null, body.landmark || null, body.floor ?? null, body.hasLift ?? null,
+        body.road || null, body.deliveryNote || null]);
     const c = await t.one('SELECT * FROM customers WHERE user_id = $1', [params.id]);
     const plan = await t.one(`SELECT * FROM plans WHERE customer_id = $1 AND status = 'active' AND start_date < '2999-01-01'`, [params.id]);
     let note = 'Address changed.';
