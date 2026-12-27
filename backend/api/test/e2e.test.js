@@ -112,7 +112,10 @@ async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }
   assert.strictEqual(areas3.areas[0].name, 'Adajan');
   assert.strictEqual(areas3.areas[0].source, 'pin');
   assert.ok(areas3.areas[0].partners >= 1, 'partner A serves the pin');
-  assert.ok(areas3.areas.some((a) => a.name === 'Vesu' && a.source === 'city'), 'city list included');
+  assert.ok(!areas3.areas.some((a) => a.source === 'city'), 'no static city list');
+  // Two customers near each other chose the same area: it is suggested to a third person nearby.
+  const areasNear = await ok('GET', '/geo/areas?lat=21.2002&lng=72.8002', null, C3);
+  assert.ok(areasNear.areas.some((a) => a.name === 'Adajan' && a.source === 'learned'), 'learned from customers nearby');
   assert.strictEqual(areas3.areas.filter((a) => a.name.toLowerCase() === 'adajan').length, 1, 'no duplicates');
   const r3 = await ok('POST', '/plans', { partnerId: pid, bottles: 14, schedule: 'daily', slot: 'morning', mode: 'benefits' }, C3);
   assert.strictEqual(r3.payment.amount, 28000 + 4200 + 1000);

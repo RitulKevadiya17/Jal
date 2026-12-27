@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:flutter_map/flutter_map.dart';
+import 'package:geolocator/geolocator.dart';
 
 import '../../core/map.dart';
 import '../../core/theme.dart';
@@ -43,7 +44,22 @@ class _SetHomeState extends State<SetHome> {
     // Close a keyboard left open by the login screen.
     FocusManager.instance.primaryFocus?.unfocus();
     final s = _saved;
-    if (s != null) _moved(s);
+    if (s != null) {
+      _moved(s);
+    } else {
+      _locateIfAllowed();
+    }
+  }
+
+  /// First time here: start at the person's location if they already allowed it (no prompt here;
+  /// the button asks).
+  Future<void> _locateIfAllowed() async {
+    try {
+      final perm = await Geolocator.checkPermission();
+      if (perm != LocationPermission.always && perm != LocationPermission.whileInUse) return;
+      if (!await Geolocator.isLocationServiceEnabled()) return;
+      if (mounted) await _useLocation();
+    } catch (_) {}
   }
 
   @override
@@ -222,8 +238,37 @@ class _SetHomeState extends State<SetHome> {
 }
 
 class _PlaceSearch extends SearchDelegate<Json?> {
-  _PlaceSearch(this.near) : super(searchFieldLabel: 'Area, street or society');
+  _PlaceSearch(this.near) : super(searchFieldLabel: tr('Society, building, street or area'));
   final LatLng? near;
+  // One search session: the typed letters and the final pick count as one search for the map service.
+  final String session = '${DateTime.now().microsecondsSinceEpoch}';
+  final _cache = <String, Future<Json>>{};
+  bool _opening = false;
+
+  Future<Json> _find(String q) => _cache.putIfAbsent(q, () async {
+        // Wait a moment so a fast typist doesn't search every letter.
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        if (query.trim() != q) {
+          _cache.remove(q);
+          return const {'results': []};
+        }
+        final at = near ?? suratCenter;
+        return api.get('/geo/search?q=${Uri.encodeQueryComponent(q)}&lat=${at.latitude}&lng=${at.longitude}&session=$session');
+      });
+
+  Future<void> _pick(BuildContext context, Json r) async {
+    if (r.dOrNull('lat') != null) return close(context, r);
+    if (_opening) return;
+    _opening = true;
+    try {
+      final at = await api.get('/geo/place?id=${Uri.encodeQueryComponent(r.s('placeId'))}&session=$session');
+      if (context.mounted) close(context, {...r, ...at});
+    } on ApiException catch (e) {
+      toast(e.message);
+    } finally {
+      _opening = false;
+    }
+  }
 
   @override
   List<Widget>? buildActions(BuildContext context) => [if (query.isNotEmpty) IconButton(tooltip: tr('Clear'), icon: const Icon(Icons.close_rounded), onPressed: () => query = '')];
@@ -238,10 +283,10 @@ class _PlaceSearch extends SearchDelegate<Json?> {
 
   @override
   Widget buildResults(BuildContext context) {
-    final q = Uri.encodeQueryComponent(query.trim());
-    final at = near ?? suratCenter;
+    final q = query.trim();
+    if (q.length < 3) return buildSuggestions(context);
     return FutureBuilder<Json>(
-      future: api.get('/geo/search?q=$q&lat=${at.latitude}&lng=${at.longitude}'),
+      future: _find(q),
       builder: (context, snap) {
         if (snap.connectionState != ConnectionState.done) return const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator()));
         if (snap.hasError) return Padding(padding: const EdgeInsets.all(24), child: P('${snap.error}'));
@@ -252,8 +297,8 @@ class _PlaceSearch extends SearchDelegate<Json?> {
             ListTile(
               leading: const Icon(Icons.place_outlined, color: C.teal),
               title: Tr(r.s('title'), style: Tx.strong),
-              subtitle: Tr(r.s('subtitle'), maxLines: 2, overflow: TextOverflow.ellipsis),
-              onTap: () => close(context, r),
+              subtitle: r.sOrNull('subtitle') == null ? null : Tr(r.s('subtitle'), maxLines: 2, overflow: TextOverflow.ellipsis),
+              onTap: () => _pick(context, r),
             ),
         ]);
       },
@@ -707,7 +752,7 @@ Widget _areaRow(BuildContext ctx, Json a, String current) {
   final name = a.s('name');
   final n = a.i('partners');
   final picked = name.toLowerCase() == current.trim().toLowerCase();
-  final sub = switch (a.s('source')) { 'pin' => 'From your map pin', 'near' => 'Nearby', 'served' => 'Partners deliver in this area', _ => 'Area in the city' };
+  final sub = switch (a.s('source')) { 'pin' => 'From your map pin', 'learned' => 'Chosen by people nearby', 'near' => 'Nearby', _ => 'Partners deliver in this area' };
   return Material(
     color: C.surface,
     child: InkWell(

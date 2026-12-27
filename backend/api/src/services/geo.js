@@ -88,36 +88,63 @@ function fromNominatim(j) {
     pincode: /^\d{6}$/.test(clean(a.postcode).replace(/\s/g, '')) ? clean(a.postcode).replace(/\s/g, '') : '',
   };
 }
+// Google's reverse answer: several results, most specific first. A building number ("1010") is not a
+// society name; the society comes from a named building on the first results only, never a shop nearby.
+const NUMERIC = /^[\d\s\-/,.#]+$/;
+const named = (v) => !!v && v.length >= 3 && !NUMERIC.test(v);
 function fromGoogle(j) {
-  const r = (j.results || [])[0];
-  if (!r) return null;
-  const pick = (...types) => {
-    for (const res of j.results.slice(0, 4)) for (const t of types) {
+  const results = (j.results || []).slice(0, 6);
+  if (!results.length) return null;
+  const pick = (types, ok = () => true, from = results) => {
+    for (const t of types) for (const res of from) {
       const c = (res.address_components || []).find((x) => x.types.includes(t));
-      if (c) return c.long_name;
+      if (c && ok(clean(c.long_name))) return clean(c.long_name);
     }
     return '';
   };
+  const area = pick(['sublocality_level_1', 'sublocality', 'sublocality_level_2', 'neighborhood']);
+  const locality = pick(['sublocality_level_2', 'sublocality_level_3', 'neighborhood'], (v) => named(v) && v.toLowerCase() !== area.toLowerCase());
+  const society = pick(['premise'], named) || pick(['establishment', 'point_of_interest'], named, results.slice(0, 1));
+  const route = pick(['route'], (v) => named(v) && !/^unnamed/i.test(v));
+  const road = [route, locality].filter(Boolean).join(', ').slice(0, 80);
+  const pin = pick(['postal_code'], (v) => /^\d{6}$/.test(v.replace(/\s/g, ''))).replace(/\s/g, '');
   return {
-    society: clean(pick('premise', 'subpremise', 'establishment', 'point_of_interest')),
-    road: clean(pick('route')),
-    area: clean(pick('sublocality_level_2', 'sublocality_level_1', 'sublocality', 'neighborhood')),
-    city: clean(pick('locality', 'administrative_area_level_3', 'administrative_area_level_2')),
-    state: clean(pick('administrative_area_level_1')),
-    pincode: clean(pick('postal_code')),
+    society, road, area,
+    city: pick(['locality', 'administrative_area_level_3', 'administrative_area_level_2']),
+    state: pick(['administrative_area_level_1']),
+    pincode: pin,
   };
 }
+
+// Google costs money past its free monthly allowance. Each kind of call stops for the day at
+// GOOGLE_DAILY_CAP (default 2,000, about 60,000 a month: inside the free allowance) and the free
+// map answers instead.
+const capDay = { day: '', n: {} };
+function googleAllowed(kind) {
+  if (!process.env.GOOGLE_MAPS_KEY) return false;
+  const day = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10); // India's day
+  if (capDay.day !== day) { capDay.day = day; capDay.n = {}; }
+  const cap = Number(process.env.GOOGLE_DAILY_CAP || 2000);
+  const n = capDay.n[kind] || 0;
+  capDay.n[kind] = n + 1;
+  if (n === cap) console.error(`google ${kind}: daily cap of ${cap} reached, using the free map until midnight`);
+  return n < cap;
+}
+const googleUsage = () => ({ day: capDay.day, ...capDay.n });
+
 async function reverseGeocode(lat, lng) {
   const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
   const hit = geoCache.get(key);
   if (hit && Date.now() - hit.at < GEO_TTL) return hit.value;
   let value = null;
-  const gkey = process.env.GOOGLE_MAPS_KEY;
-  if (gkey) {
-    const r = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&language=en&region=in&key=${encodeURIComponent(gkey)}`,
-      { signal: AbortSignal.timeout(8000) });
-    const j = await r.json();
-    if (j.status === 'OK') value = { ...fromGoogle(j), source: 'google' };
+  if (googleAllowed('reverse')) {
+    try {
+      const r = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&language=en&region=in&key=${encodeURIComponent(process.env.GOOGLE_MAPS_KEY)}`,
+        { signal: AbortSignal.timeout(8000) });
+      const j = await r.json();
+      if (j.status === 'OK') value = { ...fromGoogle(j), source: 'google' };
+      else if (j.status !== 'ZERO_RESULTS') console.error('google reverse', j.status, j.error_message || '');
+    } catch (e) { console.error('google reverse', e.message); }
   }
   if (!value) {
     const wait = nominatimNext - Date.now();
@@ -155,16 +182,27 @@ async function search(query) {
   if (hit && Date.now() - hit.at < GEO_TTL) return hit.value;
   let results = [];
   try {
-    const gkey = process.env.GOOGLE_MAPS_KEY;
-    if (gkey) {
-      const bounds = near ? `&bounds=${nearLat - 0.3},${nearLng - 0.3}|${nearLat + 0.3},${nearLng + 0.3}` : '';
-      const r = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(q)}&region=in&components=country:IN&language=en${bounds}&key=${encodeURIComponent(gkey)}`,
-        { signal: AbortSignal.timeout(8000) });
-      const j = await r.json();
-      results = (j.results || []).slice(0, 6).map((x) => {
-        const parts = x.formatted_address.split(', ');
-        return { title: parts[0], subtitle: parts.slice(1).join(', '), lat: x.geometry.location.lat, lng: x.geometry.location.lng };
+    if (googleAllowed('autocomplete')) {
+      // Places autocomplete: societies, buildings and shops as the person types. A pick costs one
+      // more call (placeLocation) for its map position; the session token groups the two.
+      const body = { input: q, includedRegionCodes: ['in'], languageCode: 'en', regionCode: 'in' };
+      if (near) body.locationBias = { circle: { center: { latitude: nearLat, longitude: nearLng }, radius: 25000 } };
+      if (query.session) body.sessionToken = String(query.session).slice(0, 64);
+      const r = await fetch('https://places.googleapis.com/v1/places:autocomplete', {
+        method: 'POST', signal: AbortSignal.timeout(8000),
+        headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': process.env.GOOGLE_MAPS_KEY },
+        body: JSON.stringify(body),
       });
+      const j = await r.json();
+      if (!r.ok) throw new Error('google autocomplete ' + r.status + ' ' + (j.error?.message || ''));
+      results = (j.suggestions || []).map((s) => s.placePrediction).filter(Boolean).slice(0, 6).map((p) => ({
+        title: clean(p.structuredFormat?.mainText?.text || p.text?.text),
+        subtitle: clean(p.structuredFormat?.secondaryText?.text || ''),
+        placeId: p.placeId,
+      })).filter((x) => x.title && x.placeId);
+      const value = { results };
+      searchCache.set(key, { at: Date.now() - GEO_TTL + 6 * 3600e3, value }); // keep a few hours only
+      return value;
     } else {
       const wait = nominatimNext - Date.now();
       nominatimNext = Math.max(Date.now(), nominatimNext) + 1100;
@@ -190,4 +228,18 @@ async function search(query) {
   return value;
 }
 
-module.exports = { reverseGeocode, search, landmarks, areasNear };
+/// Map position of a place picked from search (Google place id).
+async function placeLocation(id, session) {
+  if (!/^[A-Za-z0-9_-]{10,300}$/.test(String(id || ''))) return null;
+  if (!googleAllowed('details')) return null;
+  const qs = session ? `?sessionToken=${encodeURIComponent(String(session).slice(0, 64))}` : '';
+  const r = await fetch(`https://places.googleapis.com/v1/places/${id}${qs}`, {
+    signal: AbortSignal.timeout(8000),
+    headers: { 'X-Goog-Api-Key': process.env.GOOGLE_MAPS_KEY, 'X-Goog-FieldMask': 'location' },
+  });
+  const j = await r.json();
+  if (!r.ok || !j.location) { console.error('google place', r.status, j.error?.message || ''); return null; }
+  return { lat: j.location.latitude, lng: j.location.longitude };
+}
+
+module.exports = { reverseGeocode, search, landmarks, areasNear, placeLocation, googleUsage, fromGoogle };

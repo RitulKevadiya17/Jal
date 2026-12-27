@@ -153,18 +153,21 @@ module.exports = ({ db, route, core }) => {
     const partners = (await core.matchPartners(db, { lat, lng, pincode: a.pincode, area: a.area, floor: 0, has_lift: true })).length;
     return { ...a, landmarks: near.map((x) => x.name), partners };
   });
-  // Areas to choose from for a pin: the map's own answer, named places nearby, the areas partners
-  // serve and the city's list (Admin → Settings), each with how many partners would deliver there.
+  // Areas to choose from for a pin: the map's own answer, what customers nearby chose, named places
+  // nearby and the areas partners serve, each with how many partners would deliver there.
   route('GET', '/geo/areas', 'user', async ({ query }) => {
     const lat = Number(query.lat), lng = Number(query.lng);
     if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180) || (lat === 0 && lng === 0)) throw bad('pin', 'Bad map position');
-    const s = await S();
     const pincode = /^[1-9]\d{5}$/.test(String(query.pincode || '')) ? String(query.pincode) : '';
     const fromPin = String(query.area || '').trim().slice(0, 60);
     const near = await geo.areasNear(lat, lng);
     const byArea = await db.many(`SELECT DISTINCT a.partner_id, lower(trim(a.area_name)) AS k, trim(a.area_name) AS name FROM areas a JOIN partners p ON p.id = a.partner_id
       WHERE a.active AND p.status = 'approved' AND a.kind = 'area' AND coalesce(trim(a.area_name), '') <> ''`);
-    const cityList = String(s.city_areas || '').split(',').map((x) => x.trim()).filter(Boolean).sort((a, z) => a.localeCompare(z));
+    // Areas JalLink customers living within about 2 km chose for themselves (names only, and only
+    // where 2 or more agree), most used first.
+    const learned = await db.many(`SELECT min(trim(area)) AS name, count(DISTINCT user_id)::int AS n FROM customers
+      WHERE lat BETWEEN $1 - 0.02 AND $1 + 0.02 AND lng BETWEEN $2 - 0.02 AND $2 + 0.02 AND coalesce(trim(area), '') <> ''
+      GROUP BY lower(trim(area)) HAVING count(DISTINCT user_id) >= 2 ORDER BY count(DISTINCT user_id) DESC LIMIT 8`, [lat, lng]);
     const list = [], seen = new Set();
     const add = (name, source, distanceM = null) => {
       const k = name.toLowerCase();
@@ -173,9 +176,9 @@ module.exports = ({ db, route, core }) => {
       list.push({ name, source, distanceM });
     };
     if (fromPin) add(fromPin, 'pin');
+    for (const x of learned) add(x.name, 'learned');
     for (const x of near) add(x.name, 'near', x.distanceM);
     for (const x of byArea) add(x.name, 'served');
-    for (const x of cityList) add(x, 'city');
     // Partners reaching the pin by map circle or pincode serve every area choice; area partners add to that.
     const base = new Set((await core.matchPartners(db, { lat, lng, pincode, area: null, floor: 0, has_lift: true })).map((m) => m.partnerId));
     for (const x of list) {
@@ -186,6 +189,11 @@ module.exports = ({ db, route, core }) => {
     return { areas: list };
   });
   route('GET', '/geo/search', 'user', async ({ query }) => geo.search(query));
+  route('GET', '/geo/place', 'user', async ({ query }) => {
+    const at = await geo.placeLocation(query.id, query.session);
+    if (!at) throw bad('place', 'Could not open that place. Move the map to your building instead.');
+    return at;
+  });
 
   // ---------------------------------------------------------------- partners
   route('GET', '/partners/near', 'customer', async ({ customer }) => {
