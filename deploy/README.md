@@ -5,10 +5,10 @@ One script turns a fresh **Ubuntu 24.04** server into a running JalLink:
 - https for your domain;
 - firewall, protection against password guessing, automatic security updates;
 - a speed limit per visitor (20 login tries a minute, 300 requests a minute) and phone alerts for errors;
-- hourly backups, with an encrypted copy outside AWS;
+- hourly backups, with an encrypted copy outside the server's provider (Cloudflare R2);
 - a weekly test that the backups really restore.
 
-Chosen setup: **AWS Lightsail, Mumbai, 2 GB, database on the same server** (about ₹1,700 a month with GST).
+Chosen setup: **Hostinger VPS KVM 2 (2 vCPU, 8 GB, 100 GB NVMe), India (Mumbai), database on the same server**, Cloudflare in front. Accounts: Hostinger (domain + server), Cloudflare, UptimeRobot.
 
 Never paste passwords, keys or connection strings into chat or GitHub. You type them only into the provider's website or into the script when it asks.
 
@@ -23,17 +23,17 @@ Buy e.g. `jallink.in` for 2–3 years, in the business name. Turn on auto-renew,
 1. Create an account at cloudflare.com with 2-step login. Choose **Add a domain**, then the **Free** plan.
 2. Cloudflare shows two **nameservers**. At your domain registrar, replace the nameservers with these two. It can take a few hours to take effect.
 
-### 3. AWS Lightsail server
-1. Create an AWS account. Turn on **MFA** (2-step login) for the main (root) login.
-2. In **Billing**, create a budget alert, for example at $40 a month.
-3. Lightsail → **Create instance**:
-   - Region **Mumbai (ap-south-1)**
-   - **Linux/Unix → OS only → Ubuntu 24.04 LTS**
-   - Plan **2 GB RAM** ($12)
-   - Name `jallink-1`
-   - Turn on **Automatic snapshots**, at 3 AM
-4. **Networking** tab → **Create static IP** and attach it to `jallink-1`. Note the IP address.
-5. Still on **Networking**, in the IPv4 firewall, **add HTTPS (443)**. HTTP (80) and SSH (22) are there already. For SSH, tick **"Restrict to Lightsail browser SSH"**, so only you, from the AWS website, can log in.
+### 3. Hostinger VPS
+1. hostinger.com/in → **VPS** → **KVM 2** → choose **24 months** (locks the first price; renewal is higher).
+2. In the cart, add nothing else. Daily backups are not needed: the server makes its own hourly backups.
+3. Pay, then **Set up** the VPS:
+   - Location **India (Mumbai)**. It can't be moved later without wiping the server.
+   - Operating system: **Plain OS → Ubuntu 24.04**. No control panel, no apps.
+   - Root password: a long new one, saved in your password manager. Never paste it in chat.
+   - Malware scanner: on is fine.
+4. On the VPS overview page, note the **IP address** (IPv4).
+5. Leave Hostinger's own firewall open (or allow only 22, 80 and 443): the setup script turns on the server's firewall itself.
+6. Turn on **2-step login** for the Hostinger account, which now holds both the domain and the server.
 
 ### 4. Point the domain at the server
 In Cloudflare → DNS, add:
@@ -42,20 +42,21 @@ In Cloudflare → DNS, add:
 
 Grey cloud is needed so the server can get its https certificate first. You switch to orange in Part 3.
 
-### 5. Backup storage outside AWS (pick one)
-- **Backblaze B2**: create an account with 2-step login. Create a **private** bucket, e.g. `jallink-backups-<random>`, with Object Lock **off**. Under **Lifecycle settings**, keep only the last 30 days. Then **Application Keys → Add a new key**, allowed for that bucket only, read and write. Note the *keyID* and *applicationKey*; the key is shown once.
-- **Cloudflare R2**: R2 → create a bucket. Then **Manage R2 API tokens** → Object Read & Write for that bucket. Note the account ID, access key ID and secret.
+### 5. Backup storage away from the server: Cloudflare R2
+In the same Cloudflare account: **R2 Object Storage → Activate R2**. Cloudflare asks for a card or PayPal to turn R2 on; nothing is charged while backups stay under the free 10 GB (JalLink's are a few MB each).
+1. **Create bucket**, name `jallink-backups`, location Automatic, storage class **Standard**.
+2. In the bucket's settings, add an **Object lifecycle rule**: delete objects after **30 days**.
+3. **Manage API tokens → Create API token**: permission **Object Read & Write**, for that bucket only. Note the **Account ID**, **Access Key ID** and **Secret Access Key** (shown once) in your password manager. You type them into the setup in Part 2; never paste them in chat.
 
-### 6. Alerts (free, optional but recommended)
-- **healthchecks.io**: create a check named "JalLink backups", period 1 hour, grace 2 hours. Copy its ping URL. If backups stop, it emails you.
-- **Error alerts on your phone (ntfy)**: install the free **ntfy** app and subscribe to a topic with a long, hard-to-guess name, e.g. `jallink-alerts-7f3k9q2m`. In Part 2 you put `https://ntfy.sh/<that name>` after `ALERT_URL=`. The server then sends an alert if it hits an error, crashes, or loses the database (at most one every 10 minutes).
-- **UptimeRobot**: done after Part 2, see Part 3.
+### 6. Alerts (free)
+- **Phone alerts (ntfy):** install the free **ntfy** app and subscribe to a topic with a long, hard-to-guess name, e.g. `jallink-alerts-7f3k9q2m`. In Part 2 you put `https://ntfy.sh/<that name>` after `ALERT_URL=`. The server then alerts you if it hits an error, crashes, loses the database, a backup fails, or the weekly restore test fails (app errors at most one every 10 minutes).
+- **UptimeRobot:** done after Part 2, see Part 3. It emails you if the whole server stops answering.
 
 ---
 
 ## Part 2: Run the setup (together)
 
-1. Lightsail → `jallink-1` → **Connect using SSH**. A terminal opens in your browser.
+1. Hostinger → VPS → **Manage** → **Browser terminal**. A terminal opens in your browser, signed in as root.
 2. Get the code and run the setup. For the private repository, git asks for your GitHub username and a **personal access token** with read access to the repo, not your password.
    ```
    git clone https://github.com/RitulKevadiya17/Jal.git
@@ -66,9 +67,9 @@ Grey cloud is needed so the server can get its https certificate first. You swit
    - repository (press Enter for the default), branch `main`
    - database `local` (press Enter)
    - your mobile number, which becomes the first admin
-   - backups outside AWS: `b2` or `r2`, then the bucket and keys from Part 1 step 5. Keys are not shown on screen.
-4. At the end the script prints **the backup key**. **Save it in your password manager now, and keep a printed copy somewhere safe.** Without it the backup copies outside AWS can't be opened.
-5. Alerts: `sudo nano /etc/jallink/env`. Paste the healthchecks.io URL after `BACKUP_PING_URL=` and the ntfy URL after `ALERT_URL=`, then save with Ctrl+O, Enter, Ctrl+X, and run `sudo systemctl restart jallink`.
+   - backups away from the server: `r2`, then the bucket and keys from Part 1 step 5. Keys are not shown on screen.
+4. At the end the script prints **the backup key**. **Save it in your password manager now, and keep a printed copy somewhere safe.** Without it the backup copies in R2 can't be opened.
+5. Alerts: `sudo nano /etc/jallink/env`. Paste the ntfy URL after `ALERT_URL=`, then save with Ctrl+O, Enter, Ctrl+X, and run `sudo systemctl restart jallink`.
 6. Open `https://<domain>/admin` and sign in with your mobile number. The code is `1234` until SMS is set up. Fill in **Settings → Business details**.
 
 ---
@@ -81,7 +82,7 @@ Grey cloud is needed so the server can get its https certificate first. You swit
 4. Check that `https://<domain>` still opens.
 5. In the server terminal run `sudo jallink-lock-to-cloudflare`. After this, only Cloudflare can reach the website ports, so nobody can go around it. Run it again every few months; it refreshes Cloudflare's address list.
 6. **UptimeRobot**: new monitor of type **Keyword** on `https://<domain>/health`, keyword `ok`, every 5 minutes. Add your email and phone as alert contacts.
-7. Optional: **Lightsail → jallink-1 → Metrics → add alarms** for CPU above 80% and for failed status checks.
+7. Optional: Hostinger → VPS → **Overview** shows CPU, memory and disk; check it once a week at first.
 
 ---
 
@@ -99,24 +100,30 @@ Grey cloud is needed so the server can get its https certificate first. You swit
 | Launch day only: remove all test data (backs up first, asks you to type `WIPE TEST DATA`) | `sudo jallink-launch-cleanup` |
 
 **What's backed up and where**
-- **Every hour:** the database is saved on the server (last 48 hours, plus one a day for 14 days). An encrypted copy goes to B2 or R2, which keeps 30 days.
-- **Every night:** Lightsail snapshot of the whole server (last 7).
+- **Every hour:** the database is saved on the server (last 48 hours, plus one a day for 14 days). An encrypted copy goes to Cloudflare R2, which keeps 30 days.
+- **Every week:** Hostinger's own backup of the whole server (free, kept by Hostinger).
 - **Every Sunday:** the newest local backup **and** the newest outside copy are restored into a temporary database to prove they work. The result is in the backup log.
 
 ## If something goes really wrong
 
 **Server broken or deleted**
-1. Lightsail → Snapshots → create a new instance from the latest snapshot.
-2. Attach the static IP to it.
-3. Restore the newest hourly backup over the snapshot's database:
+Either restore Hostinger's weekly backup (VPS → Backups → Restore) and then the newest hourly backup over its database, or start clean:
+1. Hostinger → VPS → **Reinstall** with Ubuntu 24.04 (same IP), then run Part 2 again.
+2. Bring back the newest encrypted backup from R2 (you need the backup key you saved at setup in `/etc/jallink/backup.key`):
+```
+sudo rclone --config /etc/jallink/rclone.conf lsf offsite:<bucket>/jallink/ | sort | tail -1
+sudo rclone --config /etc/jallink/rclone.conf copy offsite:<bucket>/jallink/<that file> /tmp/
+sudo gpg --batch --passphrase-file /etc/jallink/backup.key -d -o /tmp/latest.dump /tmp/<that file>
+```
+3. Load it into the database (for a local hourly backup, use its path instead of `/tmp/latest.dump`):
 ```
 sudo systemctl stop jallink
 set -a; . /etc/jallink/env; set +a
-pg_restore --clean --if-exists --no-owner -d "$DATABASE_URL" /var/backups/jallink/jallink-YYYYMMDD-HHMM.dump
+pg_restore --clean --if-exists --no-owner -d "$DATABASE_URL" /tmp/latest.dump
 sudo systemctl start jallink
 ```
 
-**AWS account lost:** set up a new server with this guide, then restore from the outside copy:
+**Hostinger account lost:** set up a new server with this guide, then restore from the outside copy:
 ```
 rclone --config /etc/jallink/rclone.conf copy offsite:<bucket>/jallink/jallink-YYYYMMDD-HHMM.dump.gpg .
 gpg --batch --passphrase-file /etc/jallink/backup.key -d -o restore.dump jallink-YYYYMMDD-HHMM.dump.gpg

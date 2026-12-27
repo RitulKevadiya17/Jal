@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# JalLink server setup for a fresh Ubuntu 24.04 server (AWS Lightsail or DigitalOcean).
+# JalLink server setup for a fresh Ubuntu 24.04 server (Hostinger VPS, AWS Lightsail, DigitalOcean …).
 # Run once, as root:   sudo bash setup.sh
 # It asks a few questions, then installs everything. Safe to run again: it skips what is done.
 set -euo pipefail
@@ -130,13 +130,13 @@ sed -e "s/{{DOMAIN}}/$DOMAIN/g" -e "s/{{EMAIL}}/$EMAIL/g" -e "s#{{CF_IPS}}#$CF_I
 caddy validate --config /etc/caddy/Caddyfile >/dev/null || die "The https settings are not valid. Check /etc/caddy/Caddyfile"
 systemctl reload caddy || systemctl restart caddy
 
-say "Backups: every hour on this server, plus an encrypted copy outside AWS"
+say "Backups: every hour on this server, plus an encrypted copy away from the server"
 mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
 if [ ! -f "$ENV_DIR/backup.key" ]; then
   umask 077; openssl rand -base64 48 > "$ENV_DIR/backup.key"; chmod 600 "$ENV_DIR/backup.key"
   NEW_KEY=1
 fi
-OFFSITE=$(ask "Copy backups outside AWS to: 'b2' (Backblaze), 'r2' (Cloudflare R2) or 'none' for now" "b2")
+OFFSITE=$(ask "Copy backups away from the server to: 'r2' (Cloudflare R2), 'b2' (Backblaze) or 'none' for now" "r2")
 if [ "$OFFSITE" != "none" ] && [ ! -f "$ENV_DIR/rclone.conf" ]; then
   BUCKET=$(ask "Bucket name")
   if [ "$OFFSITE" = "b2" ]; then
@@ -167,7 +167,7 @@ install -m 755 "$APP_DIR/deploy/publish-apk.sh" /usr/local/bin/jallink-publish-a
 install -d -m 755 -o jallink -g jallink /var/lib/jallink/download
 timedatectl set-timezone Asia/Kolkata || true
 cat > /etc/cron.d/jallink <<CRON
-# JalLink: database backup every hour (and copy outside AWS), restore test every Sunday at 4 AM (server time = India)
+# JalLink: database backup every hour (and copy away from the server), restore test every Sunday at 4 AM (server time = India)
 5 * * * * root /usr/local/bin/jallink-backup >> /var/log/jallink-backup.log 2>&1
 0 4 * * 0 root /usr/local/bin/jallink-restore-test >> /var/log/jallink-backup.log 2>&1
 CRON

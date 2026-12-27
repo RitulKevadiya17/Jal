@@ -33,15 +33,15 @@ Buy one (for example `jallink.in`) from any registrar. After step 3, add an **A 
 domain and for `www` pointing to the server's public IP address.
 
 ## 3. Server and database
-Chosen: one **AWS Lightsail** server in **Mumbai** (Ubuntu 24.04, 2 GB) with the database on it,
-**Cloudflare** (free) in front, and an hourly **encrypted backup copy outside AWS** (Backblaze B2 or
-Cloudflare R2). About ₹1,700 a month with GST. Step-by-step: `deploy/README.md`.
+Chosen: one **Hostinger VPS KVM 2** in **India (Mumbai)** (Ubuntu 24.04, 2 vCPU, 8 GB) with the database on it,
+**Cloudflare** (free) in front for DNS and protection, an hourly **encrypted backup copy in Cloudflare R2**
+(away from the server), and phone alerts through the ntfy app. Accounts to run it: Hostinger (domain and server),
+Cloudflare, UptimeRobot. About ₹800–1,200 a month (24-month term) plus GST. Step-by-step: `deploy/README.md`.
 
 Result: `https://<your domain>` (website), `https://<your domain>/admin` (admin), and the app
 talks to `https://<your domain>`.
 
-Later, when the business grows: move the database to a Lightsail managed database (Standard,
-then High Availability). It's one planned switch-over at night.
+Later, when the business grows: move the database to a managed PostgreSQL in Mumbai (with automatic failover). It's one planned switch-over at night.
 
 ## 4. Business details in the admin website
 Admin → Settings → **Business details**: business name as registered, address, GSTIN, support

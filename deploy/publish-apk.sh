@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Puts a new test app on the website's download page (https://<your domain>/app).
 #   1. On the laptop, build it: VS Code task "13. JalLink: build ONLINE APK to share".
-#   2. Copy it to the server, e.g.:  scp -i <your Lightsail key> mobile/build/app/outputs/flutter-apk/app-release.apk ubuntu@<server IP>:~
+#   2. Copy it to the server, e.g.:  scp mobile/build/app/outputs/flutter-apk/app-release.apk root@<server IP>:~
 #   3. On the server:  sudo jallink-publish-apk ~/app-release.apk 0.4.0
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
