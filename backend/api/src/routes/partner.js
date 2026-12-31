@@ -54,7 +54,8 @@ module.exports = ({ db, route, core }) => {
       partner: { id: p.id, code: p.code, name: p.business_name, waterSource: p.water_source, status: p.status, slots: p.slots, accepting: p.accepting, extraDeliveries: p.extra_deliveries,
         stage: p.stage, lifetime: p.lifetime_bottles, bank: p.bank_last4 ? { holder: p.bank_holder, last4: p.bank_last4, ifsc: p.bank_ifsc, verified: !!p.bank_verified_at } : null },
       areas: owner ? areas.map(areaDto) : [], team, manager,
-      config: { slots: s.delivery_slots, stages: s.stages, referralBonus: s.referral_bonus_paise, referralRule: s.referral_rule, withdrawMin: s.withdraw_min_paise, reportHours: s.report_window_hours, supportPhone: s.support_phone, supportWhatsapp: s.support_whatsapp, upperFrom: s.upper_floor_from, cutoffHour: s.change_cutoff_hour, pauseDays: s.pause_days_per_plan },
+      vehicle: p.vehicle, photo: p.photo, suspendedUntil: p.suspended_until ? L.dstr(p.suspended_until) : null,
+      config: { geofenceM: s.geofence_m, platformCharge: s.platform_charge_paise, tomorrowToggle: s.tomorrow_toggle, penalty: s.penalty_paise, explainHours: s.explain_hours, slots: s.delivery_slots, stages: s.stages, referralBonus: s.referral_bonus_paise, referralRule: s.referral_rule, withdrawMin: s.withdraw_min_paise, reportHours: s.report_window_hours, supportPhone: s.support_phone, supportWhatsapp: s.support_whatsapp, upperFrom: s.upper_floor_from, cutoffHour: s.change_cutoff_hour, pauseDays: s.pause_days_per_plan },
     };
   });
   const areaDto = (a) => ({ id: a.id, kind: a.kind, name: a.name, lat: a.center_lat, lng: a.center_lng, radiusKm: a.radius_m ? a.radius_m / 1000 : null, pincode: a.pincode, areaName: a.area_name, priceNormal: a.price_normal, priceUpper: a.price_upper, customers: a.customers || 0 });
@@ -157,9 +158,18 @@ module.exports = ({ db, route, core }) => {
         if ((await core.matchPartners(db, w, partner.id, true)).length) waitingNearby += 1;
       }
     }
+    const est = stops.reduce((a, x) => a + x.bottles * (rows.find((r) => r.id === x.id).price || 0), 0);
+    const credited = owner ? await db.one(`SELECT COALESCE(SUM(w.amount),0)::int AS n FROM wallet_ledger w JOIN deliveries d ON d.id = w.delivery_id WHERE w.partner_id = $1 AND d.date = $2 AND w.available_at <= now()`, [partner.id, date]) : null;
+    const ops = require('../ops');
+    const offToday = await ops.isOff(db, partner.id, L.today()), offTomorrow = await ops.isOff(db, partner.id, L.addDays(L.today(), 1));
+    const live = owner ? (await db.one(`SELECT count(*)::int AS n FROM bulk_offers o JOIN bulk_orders b ON b.id = o.bulk_id WHERE o.partner_id = $1 AND o.status = 'open' AND b.status IN ('requested','broadcast')`, [partner.id])).n : 0;
+    for (const x of stops) { const r = rows.find((y) => y.id === x.id); x.needsCode = !!(r.code || x.bulk); x.price = r.price; }
     return { date, status: partner.status, onDuty: member.on_duty, role: member.role, stops, waitingNearby,
+      days: { today: offToday ? 'off' : 'on', tomorrow: offTomorrow ? 'off' : 'on', todayHow: offToday, tomorrowHow: offTomorrow },
+      tiles: owner ? { estimated: est, credited: Number(credited.n), pending: Math.max(0, Number(earned.n) - Number(credited.n)) } : null,
+      liveOffers: live, notices: owner ? (await db.one(`SELECT count(*)::int AS n FROM notices WHERE partner_id = $1 AND status = 'open' AND explanation IS NULL`, [partner.id])).n : 0,
       summary: { orders: stops.length, bottles: total, delivered: done, pendingStops: stops.filter((x) => x.status === 'scheduled').length, issues: stops.filter((x) => x.dispute && x.dispute.status === 'open').length },
-      money: owner ? { earnedToday: Number(earned.n), checking: w.checking, available: w.available } : null, requests: Number(requests) };
+      money: owner ? { earnedToday: Number(earned.n), checking: w.checking, available: w.available } : null, requests: Number(requests) + Number(live) };
   });
 
   route('GET', '/partner/requests', 'owner', async ({ partner }) => {
@@ -225,7 +235,23 @@ module.exports = ({ db, route, core }) => {
     if (member.role !== 'owner' && d.member_id !== member.id) throw forbidden('This stop is on someone else’s route.');
     if (L.dstr(d.date) !== L.today()) throw conflict('not_today', 'You can only mark today’s stops.');
     const lat = body.lat != null ? Number(body.lat) : null, lng = body.lng != null ? Number(body.lng) : null;
-    if (d.status === 'scheduled') { await core.markDelivered(t, d, member.id, lat, lng); return { ok: true }; }
+    // Confirm only at the customer's door: the phone's location must be within geofence_m of the pin.
+    const s0 = await S();
+    const c = await t.one('SELECT c.lat, c.lng FROM customers c WHERE c.user_id = $1', [d.customer_id]);
+    const bulk = d.bulk_id ? await t.one('SELECT live, lat, lng, code FROM bulk_orders WHERE id = $1', [d.bulk_id]) : null;
+    const pin = bulk && bulk.live && bulk.lat != null ? { lat: bulk.lat, lng: bulk.lng } : c;
+    let away = null;
+    if (pin && pin.lat != null) {
+      if (!(Number.isFinite(lat) && Number.isFinite(lng))) throw conflict('no_location', 'Turn on location so JalLink can see you are at the customer.');
+      away = Math.round(L.distanceM(lat, lng, pin.lat, pin.lng));
+      if (away > s0.geofence_m) throw conflict('too_far', `You are ${away >= 1000 ? (away / 1000).toFixed(1) + ' km' : away + ' m'} from the customer. Confirm at their door.`);
+    }
+    if (d.code || (bulk && bulk.code)) {
+      if (String(body.code || '').trim() !== String(d.code || bulk.code)) throw bad('code', 'Ask the customer for the 4-digit code in their app.');
+    }
+    if (Number.isFinite(lat)) await t.query('UPDATE partners SET last_lat = $2, last_lng = $3, last_at = $4 WHERE id = $1', [partner.id, lat, lng, L.clock.now()]);
+    await t.query('UPDATE deliveries SET away_m = $2 WHERE id = $1', [d.id, away]);
+    if (d.status === 'scheduled') { await core.markDelivered(t, d, member.id, lat, lng); return { ok: true, awayM: away }; }
     if (d.status === 'disputed') {
       // Brought again after "not received": the dispute closes and payment follows the normal 3-hour window.
       const dis = await t.one('SELECT * FROM disputes WHERE delivery_id = $1', [d.id]);
@@ -347,12 +373,21 @@ module.exports = ({ db, route, core }) => {
       WHERE w.partner_id = $1 AND d.date = $2 GROUP BY m.name, m.role, d.extra ORDER BY m.role DESC, m.name`, [partner.id, date]);
     return { date, rows, total: rows.reduce((a, r) => a + r.amount, 0), bottles: rows.reduce((a, r) => a + r.bottles, 0) };
   });
+  route('POST', '/partner/bank/otp', 'owner', async ({ user }) => require('../services/otp')(db).issue(user.phone, 'bank'));
   route('PUT', '/partner/bank', 'owner', async ({ user, partner, body }) => {
     const holder = String(body.holder || '').trim(), account = String(body.account || '').replace(/\s/g, ''), ifsc = String(body.ifsc || '').trim().toUpperCase(), pan = String(body.pan || '').trim().toUpperCase();
     if (holder.length < 3) throw bad('holder', 'Enter the account holder’s name as in the bank.');
     if (!/^\d{9,18}$/.test(account)) throw bad('account', 'Enter a valid account number.');
     if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc)) throw bad('ifsc', 'Enter a valid IFSC code.');
     if (!/^[A-Z]{5}\d{4}[A-Z]$/.test(pan)) throw bad('pan', 'Enter a valid PAN.');
+    // A code by SMS to the owner's phone first; a change of an existing account waits for JalLink.
+    await require('../services/otp')(db).check(user.phone, body.code, 'bank');
+    if (partner.bank_last4) {
+      await db.query(`UPDATE bank_changes SET status = 'rejected', decided_at = now() WHERE partner_id = $1 AND status = 'requested'`, [partner.id]);
+      await db.query(`INSERT INTO bank_changes(partner_id, holder, account_enc, last4, ifsc, pan_enc) VALUES ($1,$2,$3,$4,$5,$6)`,
+        [partner.id, holder, L.encrypt(account), account.slice(-4), ifsc, L.encrypt(pan)]);
+      return { ok: true, pending: true, last4: account.slice(-4) };
+    }
     const ref = await payouts.fundAccount({ name: holder, phone: user.phone, account, ifsc, partnerCode: partner.code });
     await db.query(`UPDATE partners SET bank_holder = $2, bank_account_enc = $3, bank_last4 = $4, bank_ifsc = $5, pan_enc = $6, payout_ref = $7, bank_verified_at = now() WHERE id = $1`,
       [partner.id, holder, L.encrypt(account), account.slice(-4), ifsc, L.encrypt(pan), ref]);

@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'gu.dart';
 import 'theme.dart';
 
-/// The app language: 'en' or 'gu'. Saved on the phone, next to the login file.
+/// The app language: 'en', 'gu' or 'hi' (Hindi shows English until its text list is added). Saved on the phone, next to the login file.
 final lang = ValueNotifier<String>('en');
 bool get isGu => lang.value == 'gu';
 
@@ -15,12 +15,12 @@ Future<void> loadLang() async {
   try {
     if (!await _file.exists()) return;
     final v = (await _file.readAsString()).trim();
-    if (v == 'en' || v == 'gu') lang.value = v;
+    if (v == 'en' || v == 'gu' || v == 'hi') lang.value = v;
   } catch (_) {}
 }
 
 Future<void> setLang(String v) async {
-  if (v != 'en' && v != 'gu') return;
+  if (v != 'en' && v != 'gu' && v != 'hi') return;
   _cache.clear();
   lang.value = v;
   try {

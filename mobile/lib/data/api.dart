@@ -75,6 +75,12 @@ class Api {
 
   bool get signedIn => _token != null;
 
+  /// For pictures the server keeps private (partner documents).
+  Map<String, String> get authHeaders => _token == null ? const {} : {'authorization': 'Bearer $_token'};
+
+  /// Full address of a server path such as /files/… or /bill/….
+  String url(String path) => path.startsWith('http') ? path : '$apiUrl$path';
+
   Future<Json> get(String path) => _send('GET', path);
   Future<Json> post(String path, [Json? body]) => _send('POST', path, body ?? const {});
   Future<Json> put(String path, [Json? body]) => _send('PUT', path, body ?? const {});

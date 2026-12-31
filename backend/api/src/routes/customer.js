@@ -40,22 +40,24 @@ module.exports = ({ db, route, core }) => {
         status: del ? del.status : (paused ? 'paused' : ch && ch.bottles === 0 ? 'skipped' : proj ? 'planned' : 'none'),
         changed: !!ch, locked: i <= 0 || await core.lockedFor(date) });
     }
-    const credit = await core.creditBalance(t, p.customer_id);
-    const est = R.bill({ bottles: p.bottles, price: p.price, mode: p.mode, fee: s.plan_fee_paise, extraPct: s.benefits_extra_pct, credit });
+    const free = await core.freeBalance(t, p.customer_id);
+    const est = R.bill({ bottles: p.bottles, price: p.price, fee: s.plan_fee_paise });
+    const estFree = R.bill({ bottles: p.bottles, price: p.price, fee: s.plan_fee_paise, free, freeValue: s.free_bottle_value_paise });
     const partner = await partnerCard(t, p.partner_id);
     const last = future.length ? future[future.length - 1].date : null;
     return { id: p.id, status: p.status, partner, slot: { code: p.slot, label: core.slotLabel(s, p.slot) }, price: p.price, mode: p.mode,
       bottles: p.bottles, used: p.bottles_used, left: p.bottles - p.bottles_used, schedule: p.schedule, weekdays: p.weekdays, perDelivery: p.per_delivery,
       startDate: p.start_date, validTill: p.valid_till, validDays: p.valid_days, pauseDaysUsed: p.pause_days_used, pauseDaysLeft: s.pause_days_per_plan - p.pause_days_used,
       projectedEnd: last, runsOutEarly: !!last && last < p.valid_till && (p.bottles - p.bottles_used) <= 3, renews: p.renews,
-      nextPlan: est, week, cutoffHour: s.change_cutoff_hour };
+      nextPlan: est, nextPlanWithFree: free > 0 ? estFree : null, week, cutoffHour: s.change_cutoff_hour };
   }
   async function config() {
     const s = await S();
     return { slots: s.delivery_slots, planLengths: s.plan_lengths, fee: s.plan_fee_paise, bulkFee: s.bulk_fee_paise, bulkMin: s.bulk_min_bottles,
       benefitsPct: s.benefits_extra_pct, levelPct: s.level_pct, extraValidDays: s.extra_valid_days, pauseDays: s.pause_days_per_plan,
       cutoffHour: s.change_cutoff_hour, upperFrom: s.upper_floor_from, levelsGive: s.levels_give, levelsReceive: s.levels_receive,
-      reportHours: s.report_window_hours, supportPhone: s.support_phone, supportWhatsapp: s.support_whatsapp, city: s.city, payments: pay.live() ? 'razorpay' : 'test' };
+      reportHours: s.report_window_hours, supportPhone: s.support_phone, supportWhatsapp: s.support_whatsapp, supportEmail: s.support_email, city: s.city, payments: pay.live() ? 'razorpay' : 'test',
+      freeValue: s.free_bottle_value_paise, refMax: s.customer_ref_max, liveOwnMinutes: s.live_own_minutes, autopayNoticeDays: s.autopay_notice_days };
   }
 
   // ---------------------------------------------------------------- home
@@ -68,7 +70,7 @@ module.exports = ({ db, route, core }) => {
       FROM deliveries d WHERE d.customer_id = $1 AND d.date = $2 AND d.status IN ('delivered','disputed') ORDER BY d.delivered_at DESC LIMIT 1`, [user.id, today]);
     const manager = user.manager_id ? await db.one('SELECT name, phone, city, hours FROM managers WHERE id = $1', [user.manager_id]) : null;
     const unread = await db.one('SELECT count(*)::int AS n FROM notifications WHERE user_id = $1 AND read_at IS NULL', [user.id]);
-    const levelsWaiting = await db.one(`SELECT count(*)::int AS n FROM levels WHERE status = 'pending' AND ((receiver_id = $1 AND asked_by = 'giver') OR (giver_id = $1 AND asked_by = 'receiver'))`, [user.id]);
+    const live = await db.one(`SELECT id FROM bulk_orders WHERE customer_id = $1 AND live AND status IN ('requested','broadcast','accepted') ORDER BY created_at DESC LIMIT 1`, [user.id]);
     let request = null;
     if (req) {
       const exp = await db.one('SELECT request_expires_at FROM plans WHERE id = $1', [req.id]);
@@ -78,11 +80,12 @@ module.exports = ({ db, route, core }) => {
     return {
       user: { id: user.id, name: user.name, phone: user.phone, email: user.email, emergencyPhone: user.emergency_phone },
       address: customer.lat != null ? { lat: customer.lat, lng: customer.lng, society: customer.society, flat: customer.flat, road: customer.road, landmark: customer.landmark, area: customer.area, city: customer.city, pincode: customer.pincode, floor: customer.floor, hasLift: customer.has_lift, deliveryNote: customer.delivery_note } : null,
-      mode: customer.mode, credit: await core.creditBalance(db, user.id), manager, notify: customer.notify,
+      mode: 'direct', freeBottles: await core.freeBalance(db, user.id), manager, notify: customer.notify, lang: user.lang || null,
+      autopay: { on: customer.autopay_on, useFree: customer.autopay_free }, liveOrderId: live ? live.id : null,
       plan: await planDto(db, plan, customer), queued: queued ? { id: queued.id, bottles: queued.bottles } : null, request,
       lastDeclined: lastEnded ? { planId: lastEnded.id, status: lastEnded.status, partner: await partnerCard(db, lastEnded.partner_id) } : null,
       today: recent ? { id: recent.id, bottles: recent.bottles, deliveredAt: recent.delivered_at, reportUntil: recent.report_until, canReport: recent.status === 'delivered' && new Date(recent.report_until) > L.clock.now(), dispute: recent.dispute } : null,
-      unread: unread.n, levelsWaiting: levelsWaiting.n, config: await config(),
+      unread: unread.n, levelsWaiting: 0, config: await config(),
     };
   });
 
@@ -104,8 +107,9 @@ module.exports = ({ db, route, core }) => {
     const plan = await currentPlan(db, user.id) || await pendingRequest(db, user.id);
     const lat = Number(body.lat), lng = Number(body.lng);
     const moving = body.lat != null && (customer.lat == null || L.distanceM(customer.lat, customer.lng, lat, lng) > 150);
-    if (moving && plan) throw conflict('plan_running', 'You have a plan running. Contact JalLink support to move your deliveries to a new address.');
+    if (moving && plan && plan.status === 'requested') throw conflict('request_open', 'Wait for the partner to answer your request, or cancel it, before moving.');
     if (body.lat != null && !(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) throw bad('pin', 'Bad map position');
+    if (moving && customer.lat != null && (body.area === undefined || body.pincode === undefined)) throw bad('area', 'Choose the area and pincode of the new address.');
     const text = (v, max) => (v == null ? null : String(v).replace(/\s+/g, ' ').trim().slice(0, max) || null);
     const flat = text(body.flat ?? customer.flat, 40);
     if (!flat) throw bad('flat', 'Enter your flat or house number');
@@ -129,7 +133,36 @@ module.exports = ({ db, route, core }) => {
         body.deliveryNote !== undefined ? text(body.deliveryNote, 120) : customer.delivery_note]);
     if (body.name) await db.query('UPDATE users SET name = $2 WHERE id = $1', [user.id, String(body.name).trim().slice(0, 80)]);
     if (body.managerPhone) await linkManager(user, body.managerPhone);
-    return { ok: true };
+    // Moved with a plan running: the partner who serves the new pin takes over from tomorrow. The plan
+    // keeps its price (prepaid); the remaining bottles carry over.
+    let moved = null;
+    if (moving && plan && plan.status === 'active') moved = await db.tx(async (t) => movePlan(t, user, plan));
+    return { ok: true, moved };
+  });
+
+  async function movePlan(t, user, plan) {
+    const c = await t.one('SELECT * FROM customers WHERE user_id = $1', [user.id]);
+    const m = (await core.matchPartners(t, c)).filter((x) => x.accepting !== false)[0] || (await core.matchPartners(t, c))[0];
+    if (!m) {
+      await t.query(`INSERT INTO support_requests(user_id, kind, message, category) VALUES ($1, 'move_address', 'Moved to an area with no partner yet. Assign a partner.', 'Address')`, [user.id]);
+      return { partner: null, pending: true };
+    }
+    if (m.partnerId === plan.partner_id) {
+      await t.query('UPDATE plans SET area_id = $2 WHERE id = $1', [plan.id, m.areaId]);
+      return { partner: m.name, same: true };
+    }
+    const owner = await t.one(`SELECT id FROM partner_members WHERE partner_id = $1 AND role = 'owner'`, [m.partnerId]);
+    await t.query('UPDATE plans SET partner_id = $2, area_id = $3, member_id = $4 WHERE id = $1', [plan.id, m.partnerId, m.areaId, owner.id]);
+    await t.query(`UPDATE deliveries SET partner_id = $2, member_id = $3 WHERE plan_id = $1 AND status = 'scheduled' AND date > $4`, [plan.id, m.partnerId, owner.id, L.today()]);
+    await core.tellPartner(t, plan, 'A customer moved away', 'Their deliveries go to another partner from tomorrow.');
+    await core.tellPartner(t, { ...plan, partner_id: m.partnerId }, 'A customer moved to your area', `${user.name || 'A customer'} now gets their plan from you, from tomorrow.`);
+    return { partner: m.name };
+  }
+  // Before saving a new pin: who would deliver there, and which JalLink manager looks after it.
+  route('GET', '/geo/move-preview', 'customer', async ({ customer, query }) => {
+    const lat = Number(query.lat), lng = Number(query.lng);
+    const m = (await core.matchPartners(db, { ...customer, lat, lng, pincode: query.pincode || customer.pincode, area: query.area || customer.area }))[0];
+    return { partner: m ? { id: m.partnerId, name: m.name, price: m.price } : null };
   });
 
   async function linkManager(user, phone) {
@@ -277,23 +310,26 @@ module.exports = ({ db, route, core }) => {
     const validDays = R.validDays(bottles, perDelivery, schedule, weekdays, s.extra_valid_days);
     return { s, bottles, schedule, weekdays, perDelivery, match, start, validDays };
   }
+  // One plan for everyone: bottles × partner price, free bottles (₹25 each) if the customer says Yes,
+  // and the ₹100 platform fee (GST included).
   async function quote(t, user, customer, body, partnerId) {
     const i = await planInput(customer, body, partnerId);
-    const mode = customer.mode || (body.mode === 'benefits' ? 'benefits' : body.mode === 'direct' ? 'direct' : null);
-    const credit = await core.creditBalance(t, user.id);
-    const bills = {};
-    for (const m of mode ? [mode] : ['direct', 'benefits']) bills[m] = R.bill({ bottles: i.bottles, price: i.match.price, mode: m, fee: i.s.plan_fee_paise, extraPct: i.s.benefits_extra_pct, credit });
-    return { ...i, mode, credit, bills, validTill: L.addDays(i.start, i.validDays - 1), modeLocked: !!customer.mode };
+    const freeAvailable = await core.freeBalance(t, user.id);
+    const free = body.useFree ? Math.min(freeAvailable, i.bottles) : 0;
+    const b = R.bill({ bottles: i.bottles, price: i.match.price, fee: i.s.plan_fee_paise, free, freeValue: i.s.free_bottle_value_paise });
+    const noFree = R.bill({ bottles: i.bottles, price: i.match.price, fee: i.s.plan_fee_paise });
+    return { ...i, freeAvailable, bill: b, noFree, bills: { direct: b }, validTill: L.addDays(i.start, i.validDays - 1) };
   }
   route('POST', '/plans/quote', 'customer', async ({ user, customer, body }) => {
-    const q = await quote(db, user, customer, body);
+    const current = body.renew ? await currentPlan(db, user.id) : null;
+    const q = await quote(db, user, customer, body, current ? current.partner_id : null);
     return { partner: { id: q.match.partnerId, name: q.match.name }, price: q.match.price, bottles: q.bottles, start: q.start, validDays: q.validDays, validTill: q.validTill,
-      mode: q.mode, modeLocked: q.modeLocked, credit: q.credit, bills: q.bills };
+      mode: 'direct', modeLocked: true, freeAvailable: q.freeAvailable, freeValue: q.s.free_bottle_value_paise, bill: q.bill, withoutFree: q.noFree, bills: q.bills };
   });
 
   async function newPayment(t, user, plan, bulk, b) {
-    const p = await t.one(`INSERT INTO payments(customer_id, plan_id, bulk_id, base, extra, fee, credit_used, amount, status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'created') RETURNING *`,
-      [user.id, plan, bulk, b.base, b.extra, b.fee, b.creditUsed, b.amount]);
+    const p = await t.one(`INSERT INTO payments(customer_id, plan_id, bulk_id, base, extra, fee, credit_used, amount, status, free_used) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'created',$9) RETURNING *`,
+      [user.id, plan, bulk, b.base, b.extra || 0, b.fee, b.creditUsed || 0, b.amount, b.free || 0]);
     if (b.creditUsed > 0) await t.query(`INSERT INTO credit_ledger(customer_id, amount, kind, payment_id, note) VALUES ($1,$2,'used',$3,'Used on a plan')`, [user.id, -b.creditUsed, p.id]);
     const o = await pay.createOrder(p.id, p.amount);
     await t.query('UPDATE payments SET gateway = $2, gateway_order = $3 WHERE id = $1', [p.id, o.gateway, o.order]);
@@ -310,22 +346,15 @@ module.exports = ({ db, route, core }) => {
       if (!renewal && current) throw conflict('plan_running', 'You have a plan running. Renew it from My plan.');
       if (renewal && !current) throw conflict('no_plan', 'There is no plan to renew.');
       if (renewal && await queuedPlan(t, user.id)) throw conflict('already_renewed', 'Your next plan is already paid.');
-      let mode = customer.mode;
-      if (!mode) {
-        if (!['direct', 'benefits'].includes(body.mode)) throw bad('mode', 'Choose Direct Delivery or JalLink Benefits.');
-        mode = body.mode;
-        await t.query('UPDATE customers SET mode = $2, mode_set_at = now() WHERE user_id = $1 AND mode IS NULL', [user.id, mode]);
-        if (mode === 'direct') await t.query(`UPDATE levels SET status = 'cancelled', ended_at = now(), end_reason = 'chose_direct' WHERE status IN ('pending','active') AND (giver_id = $1 OR receiver_id = $1)`, [user.id]);
-        customer.mode = mode;
-      }
+      const mode = 'direct';
       const q = await quote(t, user, customer, body, renewal ? current.partner_id : null);
-      const b = q.bills[mode];
+      const b = q.bill;
       const s = q.s;
       const expires = renewal ? null : R.acceptDeadline(L.clock.now().getTime(), s.accept_window_min, s.accept_hours.from, s.accept_hours.to);
-      const plan = await t.one(`INSERT INTO plans(customer_id, partner_id, area_id, member_id, bottles, schedule, weekdays, per_delivery, slot, price, mode, start_date, valid_days, valid_till, status, renewal_of, request_expires_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'requested',$15,$16) RETURNING *`,
+      const plan = await t.one(`INSERT INTO plans(customer_id, partner_id, area_id, member_id, bottles, schedule, weekdays, per_delivery, slot, price, mode, start_date, valid_days, valid_till, status, renewal_of, request_expires_at, free_used)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'requested',$15,$16,$17) RETURNING *`,
         [user.id, q.match.partnerId, q.match.areaId, renewal ? current.member_id : null, q.bottles, q.schedule, q.weekdays, q.perDelivery, body.slot, q.match.price, mode,
-          q.start, q.validDays, L.addDays(q.start, q.validDays - 1), renewal ? current.id : null, expires]);
+          q.start, q.validDays, L.addDays(q.start, q.validDays - 1), renewal ? current.id : null, expires, b.free]);
       const payment = await newPayment(t, user, plan.id, null, b);
       return { planId: plan.id, payment, expiresAt: expires, bill: b };
     });
@@ -350,6 +379,7 @@ module.exports = ({ db, route, core }) => {
       return { status: 'waiting', expiresAt: plan.request_expires_at };
     }
     const bulk = await t.one('SELECT * FROM bulk_orders WHERE id = $1', [p.bulk_id]);
+    if (bulk.live) { const r = await require('../ops').liveStart(t, bulk); return { status: 'waiting', live: r.stage }; }
     const owner = await t.one('SELECT owner_id FROM partners WHERE id = $1', [bulk.partner_id]);
     await core.notify(t, owner.owner_id, 'bulk_request', 'Bulk order request', `${bulk.bottles} bottles on ${L.fmtDate(L.dstr(bulk.date))}. Answer by ${L.fmtTime(bulk.request_expires_at)}.`, { bulkId: bulk.id });
     return { status: 'waiting' };
@@ -423,7 +453,7 @@ module.exports = ({ db, route, core }) => {
     return { deliveries: rows, skipped: skipped.map((x) => x.date) };
   });
   route('GET', '/payments', 'customer', async ({ user }) => ({
-    payments: await db.many(`SELECT pay.id, pay.amount, pay.base, pay.extra, pay.fee, pay.credit_used, pay.status, pay.created_at, pl.bottles AS plan_bottles, pl.mode, b.bottles AS bulk_bottles
+    payments: await db.many(`SELECT pay.id, pay.amount, pay.base, pay.extra, pay.fee, pay.credit_used, pay.free_used, pay.status, pay.created_at, pl.bottles AS plan_bottles, pl.mode, b.bottles AS bulk_bottles
       FROM payments pay LEFT JOIN plans pl ON pl.id = pay.plan_id LEFT JOIN bulk_orders b ON b.id = pay.bulk_id
       WHERE pay.customer_id = $1 AND pay.status <> 'created' ORDER BY pay.created_at DESC LIMIT 60`, [user.id]),
   }));
@@ -470,86 +500,15 @@ module.exports = ({ db, route, core }) => {
   }));
 
   // ---------------------------------------------------------------- levels
-  async function levelLimits(t, uid) {
-    const s = await S();
-    const g = await t.one(`SELECT count(*)::int AS n FROM levels WHERE giver_id = $1 AND status = 'active'`, [uid]);
-    const r = await t.one(`SELECT count(*)::int AS n FROM levels WHERE receiver_id = $1 AND status = 'active'`, [uid]);
-    return { given: g.n, received: r.n, giveMax: s.levels_give, receiveMax: s.levels_receive };
-  }
-  route('GET', '/levels', 'customer', async ({ user, customer }) => {
-    const rows = await db.many(`SELECT l.*, g.name AS giver_name, g.phone AS giver_phone, r.name AS receiver_name, r.phone AS receiver_phone,
-      (SELECT COALESCE(SUM(amount),0)::int FROM credit_ledger c WHERE c.level_id = l.id) AS earned,
-      EXISTS (SELECT 1 FROM plans p WHERE p.customer_id = l.giver_id AND p.status = 'active') AS giver_active
-      FROM levels l JOIN users g ON g.id = l.giver_id JOIN users r ON r.id = l.receiver_id
-      WHERE (l.giver_id = $1 OR l.receiver_id = $1) AND (l.status IN ('pending','active') OR l.ended_at > now() - interval '30 days') ORDER BY l.created_at DESC`, [user.id]);
-    const credit = await db.one(`SELECT COALESCE(SUM(amount) FILTER (WHERE kind = 'level'),0)::int AS earned, COALESCE(-SUM(amount) FILTER (WHERE kind IN ('used','returned')),0)::int AS used FROM credit_ledger WHERE customer_id = $1`, [user.id]);
-    const me = (l) => ({ id: l.id, status: l.status, askedBy: l.asked_by, createdAt: l.created_at,
-      other: l.giver_id === user.id ? { name: l.receiver_name, phone: l.receiver_phone } : { name: l.giver_name, phone: l.giver_phone },
-      iGive: l.giver_id === user.id, earned: l.earned, giverActive: l.giver_active,
-      waitingForMe: l.status === 'pending' && ((l.asked_by === 'giver' && l.receiver_id === user.id) || (l.asked_by === 'receiver' && l.giver_id === user.id)) });
-    return { mode: customer.mode, credit: await core.creditBalance(db, user.id), earned: credit.earned, used: credit.used, ...(await levelLimits(db, user.id)), levels: rows.map(me) };
-  });
-  async function canUseLevels(t, user, customer) {
-    if (customer.mode !== 'benefits') throw conflict('not_benefits', 'Levels are only for JalLink Benefits customers.');
-    const plan = await currentPlan(t, user.id);
-    if (!plan) throw conflict('no_plan', 'You need a running plan to send level requests.');
-    return plan;
-  }
-  // kind: give (I give to them) | ask (I ask them to give to me)
-  for (const kind of ['give', 'ask']) {
-    route('POST', `/levels/${kind}`, 'customer', async ({ user, customer, body }) => db.tx(async (t) => {
-      const plan = await canUseLevels(t, user, customer);
-      const phone = L.normPhone(body.phone);
-      if (phone === user.phone) throw bad('self', 'You can’t send a level to yourself.');
-      const lim = await levelLimits(t, user.id);
-      if (kind === 'give' && lim.given >= lim.giveMax) throw conflict('full', `You already give ${lim.giveMax} levels.`);
-      if (kind === 'ask' && lim.received >= lim.receiveMax) throw conflict('full', `You already get ${lim.receiveMax} levels.`);
-      let other = await t.one('SELECT * FROM users WHERE phone = $1', [phone]);
-      if (!other) other = await t.one('INSERT INTO users(phone, emergency_phone) VALUES ($1,$1) RETURNING *', [phone]);
-      const oc = await t.one('SELECT mode FROM customers WHERE user_id = $1', [other.id]);
-      if (oc && oc.mode === 'direct') throw conflict('other_direct', 'This person chose Direct Delivery, so they can’t use levels.');
-      const [giver, receiver] = kind === 'give' ? [user.id, other.id] : [other.id, user.id];
-      const l = await t.one(`INSERT INTO levels(giver_id, receiver_id, asked_by, status, sender_plan_id) VALUES ($1,$2,$3,'pending',$4) RETURNING id`, [giver, receiver, kind === 'give' ? 'giver' : 'receiver', plan.id]);
-      await core.notify(t, other.id, 'level_request', kind === 'give' ? `${user.name} wants to give you a level` : `${user.name} asks you for a level`,
-        kind === 'give' ? 'You get credit each time they buy a plan. Open JalLink to accept.' : 'They get credit each time you buy a plan. Open JalLink to answer.', { levelId: l.id });
-      return { ok: true, id: l.id, joined: !!oc };
-    }));
-  }
-  route('POST', '/levels/:id/:action', 'customer', async ({ user, customer, params }) => db.tx(async (t) => {
-    const l = await t.one('SELECT * FROM levels WHERE id = $1 FOR UPDATE', [params.id]);
-    if (!l || (l.giver_id !== user.id && l.receiver_id !== user.id)) throw notFound();
-    const answerer = l.asked_by === 'giver' ? l.receiver_id : l.giver_id;
-    if (params.action === 'cancel') {
-      if (l.status !== 'pending' || answerer === user.id) throw conflict('not_open', 'Only your own open request can be cancelled.');
-      await t.query(`UPDATE levels SET status = 'cancelled', ended_at = now(), end_reason = 'sender_cancelled' WHERE id = $1`, [l.id]);
-      return { ok: true };
-    }
-    if (l.status !== 'pending' || answerer !== user.id) throw conflict('not_open', 'This request is not waiting for you.');
-    if (params.action === 'decline') {
-      await t.query(`UPDATE levels SET status = 'declined', ended_at = now() WHERE id = $1`, [l.id]);
-      return { ok: true };
-    }
-    if (params.action !== 'accept') throw notFound();
-    if (customer.mode === 'direct') throw conflict('not_benefits', 'Levels are only for JalLink Benefits customers.');
-    const s = await S();
-    const g = await levelLimits(t, l.giver_id), r = await levelLimits(t, l.receiver_id);
-    if (g.given >= s.levels_give) throw conflict('full', 'The giver already gives all their levels.');
-    if (r.received >= s.levels_receive) throw conflict('full', 'All receiving places are full.');
-    await t.query(`UPDATE levels SET status = 'active', accepted_at = now() WHERE id = $1`, [l.id]);
-    // Places now full: other waiting requests on that side end.
-    if (g.given + 1 >= s.levels_give) await t.query(`UPDATE levels SET status = 'cancelled', ended_at = now(), end_reason = 'giver_full' WHERE status = 'pending' AND giver_id = $1`, [l.giver_id]);
-    if (r.received + 1 >= s.levels_receive) await t.query(`UPDATE levels SET status = 'cancelled', ended_at = now(), end_reason = 'receiver_full' WHERE status = 'pending' AND receiver_id = $1`, [l.receiver_id]);
-    const other = l.giver_id === user.id ? l.receiver_id : l.giver_id;
-    await core.notify(t, other, 'level_accepted', `${user.name} accepted the level`, 'It is active from now.', { levelId: l.id });
-    return { ok: true };
-  }));
+  // The 15% / 10-level scheme is switched off (31 Dec 2026). Invite codes replace it (routes/v4.js).
+  route('GET', '/levels', 'customer', async () => ({ mode: 'direct', credit: 0, earned: 0, used: 0, given: 0, received: 0, giveMax: 0, receiveMax: 0, levels: [], off: true }));
 
   // ---------------------------------------------------------------- notifications, devices, support, delete
   route('GET', '/notifications', 'user', async ({ user }) => ({ items: await db.many('SELECT id, kind, title, body, data, read_at, created_at FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 80', [user.id]) }));
   route('POST', '/notifications/read', 'user', async ({ user }) => { await db.query('UPDATE notifications SET read_at = now() WHERE user_id = $1 AND read_at IS NULL', [user.id]); return { ok: true }; });
   route('PUT', '/me/notify', 'customer', async ({ user, customer, body }) => {
     const n = { ...customer.notify };
-    for (const k of ['reminder', 'plan', 'levels', 'news']) if (k in body) n[k] = !!body[k];
+    for (const k of ['reminder', 'plan', 'delivery', 'levels', 'news']) if (k in body) n[k] = !!body[k];
     await db.query('UPDATE customers SET notify = $2 WHERE user_id = $1', [user.id, JSON.stringify(n)]);
     return { notify: n };
   });
@@ -564,8 +523,10 @@ module.exports = ({ db, route, core }) => {
     await db.query('INSERT INTO support_requests(user_id, kind, message) VALUES ($1,$2,$3)', [user.id, kinds.includes(body.kind) ? body.kind : 'other', String(body.message || '').slice(0, 1000)]);
     return { ok: true };
   });
+  route('POST', '/me/delete/otp', 'user', async ({ user }) => require('../services/otp')(db).issue(user.phone, 'delete'));
   route('POST', '/me/delete', 'user', async ({ user, body }) => {
-    if (String(body.confirm || '').trim().toUpperCase() !== 'DELETE') throw bad('confirm', 'Type DELETE to confirm.');
+    if (body.code != null) await require('../services/otp')(db).check(user.phone, body.code, 'delete');
+    else if (String(body.confirm || '').trim().toUpperCase() !== 'DELETE') throw bad('confirm', 'Enter the code we sent by SMS.');
     const owner = await db.one(`SELECT id FROM partners WHERE owner_id = $1 AND status IN ('pending','approved')`, [user.id]);
     if (owner) throw conflict('owner', 'You own a water business on JalLink. Write to JalLink from Help to close it; we then delete your account.');
     await db.tx((t) => core.deleteAccount(t, user.id));

@@ -4,12 +4,15 @@ import 'package:flutter/services.dart';
 
 import 'core/i18n.dart';
 import 'core/theme.dart';
+import 'core/ui.dart';
 import 'data/api.dart';
 import 'features/start/start.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await loadLang();
+  // A language picked in Account is saved on the server too (for SMS and notices later).
+  onLangChanged = (code) { if (api.signedIn) api.put('/me/lang', {'lang': code}).ignore(); };
   SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(statusBarColor: Colors.transparent, statusBarIconBrightness: Brightness.dark));
   LicenseRegistry.addLicense(() async* {

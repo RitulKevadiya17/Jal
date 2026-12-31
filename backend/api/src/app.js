@@ -64,9 +64,9 @@ async function loadWho(req, guard) {
   return { who, user, member, partner };
 }
 
-async function readJson(req) {
+async function readJson(req, max = 1e6) {
   const chunks = []; let size = 0;
-  for await (const c of req) { size += c.length; if (size > 1e6) throw L.bad('too_large'); chunks.push(c); }
+  for await (const c of req) { size += c.length; if (size > max) throw L.bad('too_large', 'The file is too big. Use a photo under 2.5 MB.'); chunks.push(c); }
   if (!chunks.length) return {};
   try { return JSON.parse(Buffer.concat(chunks).toString()); } catch { throw L.bad('invalid_json'); }
 }
@@ -151,7 +151,7 @@ const server = http.createServer(async (req, res) => {
     const m = url.pathname.match(r.re);
     const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
     const ctx = await loadWho(req, r.guard);
-    const body = req.method === 'GET' ? {} : await readJson(req);
+    const body = req.method === 'GET' ? {} : await readJson(req, /^\/(admin\/)?files$/.test(url.pathname) ? 3.6e6 : 1e6);
     out = await r.fn({ ...ctx, params, query: Object.fromEntries(url.searchParams), body });
   } catch (e) {
     const own = e instanceof L.HttpError;
@@ -161,8 +161,18 @@ const server = http.createServer(async (req, res) => {
     if (!own && status === 400) console.warn('db 400', e.code, e.message);
     if (status === 500) { console.error(e); alert(`error on ${req.method} ${url.pathname}: ${String(e.message || e).slice(0, 200)}`); }
   }
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-  res.end(JSON.stringify(out ?? {}));
+  if (status === 200 && out && out.__raw) {
+    // Files and the bill page. Uploaded files never run as pages on our domain.
+    const r = out.__raw;
+    const headers = { 'Content-Type': r.type, 'Cache-Control': r.cache || 'no-store', 'X-Content-Type-Options': 'nosniff' };
+    if (!/^text\/html/.test(r.type)) headers['Content-Security-Policy'] = "default-src 'none'; sandbox";
+    else headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'";
+    res.writeHead(200, headers);
+    res.end(r.body);
+  } else {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.end(JSON.stringify(out ?? {}));
+  }
   if (!url.pathname.startsWith('/health')) console.log(`${req.method} ${url.pathname} ${status} ${Date.now() - started}ms`);
 });
 
@@ -176,6 +186,8 @@ require('./routes/auth')(ctx);
 require('./routes/customer')(ctx);
 require('./routes/partner')(ctx);
 require('./routes/admin')(ctx);
+require('./routes/v4')(ctx);
+require('./routes/admin4')(ctx);
 const jobs = require('./jobs');
 jobs.init(db);
 

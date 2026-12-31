@@ -13,6 +13,7 @@ import '../../data/api.dart';
 import '../../data/json.dart';
 import '../../data/session.dart';
 import 'account.dart' show Team;
+import 'records.dart' show NoticesPage, DocumentsPage;
 import '../../core/i18n.dart';
 
 class TodayTab extends StatefulWidget {
@@ -35,6 +36,8 @@ class TodayTabState extends State<TodayTab> {
   Future<void> load() async {
     try {
       final d = await api.get('/partner/today');
+      // While the app is open, the server knows roughly where the partner is (live orders nearby).
+      quietLocation().then((p) { if (p != null) api.post('/partner/location', {'lat': p.latitude, 'lng': p.longitude}).ignore(); });
       if (!mounted) return;
       setState(() {
         data = d;
@@ -56,6 +59,22 @@ class TodayTabState extends State<TodayTab> {
     }
   }
 
+  // Today / Tomorrow ON-OFF. Tomorrow can be changed 12 noon to midnight; OFF in advance has no penalty
+  // and customers go to a nearby partner for that day.
+  Future<void> _day(String day, bool on) async {
+    final title = on ? (day == 'today' ? 'Turn today ON?' : 'Turn tomorrow ON?') : (day == 'today' ? 'Turn today OFF?' : 'Turn tomorrow OFF?');
+    final text = on
+        ? 'Your customers come back to you.'
+        : day == 'today'
+            ? 'Same-day leave: today’s stops go to a nearby partner and JalLink is told. Please use Tomorrow OFF when you can.'
+            : 'Advance leave, no penalty. Tomorrow’s stops go to a nearby partner and come back to you the day after.';
+    if (!await confirm(context, title: title, text: text, ok: on ? 'Turn ON' : 'Turn OFF', danger: !on)) return;
+    final r = await run(() => api.put('/partner/days', {'day': day, 'on': on}));
+    if (r == null) return;
+    toast(on ? 'You are ON.' : (r.i('notCovered') > 0 ? '${r.i('notCovered')} stops could not be covered. JalLink will call you.' : 'You are OFF. ${r.i('moved')} stops went to nearby partners.'));
+    await load();
+  }
+
   @override
   Widget build(BuildContext context) {
     final d = data;
@@ -66,7 +85,8 @@ class TodayTabState extends State<TodayTab> {
     final owner = d.s('role') == 'owner';
     final stops = d.l('stops');
     final sum = d.m('summary') ?? {};
-    final money = d.m('money');
+    final tiles = d.m('tiles');
+    final days = d.m('days') ?? {};
     final onDuty = d.b('onDuty');
     final shown = switch (filter) {
       'done' => stops.where((s) => s.s('status') == 'delivered').toList(),
@@ -83,7 +103,7 @@ class TodayTabState extends State<TodayTab> {
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
       child: Scaffold(
-        backgroundColor: C.ink,
+        backgroundColor: C.navy,
         body: RefreshIndicator(
           onRefresh: load,
           child: CustomScrollView(slivers: [
@@ -117,11 +137,22 @@ class TodayTabState extends State<TodayTab> {
                       borderRadius: BorderRadius.circular(4),
                       child: LinearProgressIndicator(value: total == 0 ? 0 : done / total, minHeight: 8, color: C.waterLight, backgroundColor: C.inkLine),
                     ),
-                    if (money != null) ...[
+                    if (tiles != null) ...[
+                      const SizedBox(height: 14),
+                      Row(children: [
+                        Expanded(child: _Tile(rupee(tiles.i('estimated')), 'Estimated')),
+                        const SizedBox(width: 8),
+                        Expanded(child: _Tile(rupee(tiles.i('credited')), 'Credited')),
+                        const SizedBox(width: 8),
+                        Expanded(child: _Tile(rupee(tiles.i('pending')), 'Pending')),
+                      ]),
+                    ],
+                    if (owner) ...[
                       const SizedBox(height: 12),
-                      Wrap(spacing: 18, runSpacing: 6, children: [
-                        _Stat(rupee(money.i('earnedToday')), 'earned today'),
-                        _Stat(rupee(money.i('checking')), 'in 3-hour check'),
+                      Row(children: [
+                        Expanded(child: _DaySwitch('Today', days.s('today') == 'on', days.s('todayHow') == 'suspended', (v) => _day('today', v))),
+                        const SizedBox(width: 8),
+                        Expanded(child: _DaySwitch('Tomorrow', days.s('tomorrow') == 'on', days.s('tomorrowHow') == 'suspended', (v) => _day('tomorrow', v))),
                       ]),
                     ],
                   ]),
@@ -155,13 +186,32 @@ class TodayTabState extends State<TodayTab> {
                         ]),
                       ),
                     ),
+                  if (owner && d.i('notices') > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Note('${plural(d.i('notices'), 'notice')} from JalLink. Explain within 24 hours.', tone: Tone.red, action: LinkBtn('Open notices', color: C.redText, onTap: () async {
+                        await push(context, const NoticesPage());
+                        load();
+                      })),
+                    ),
                   if (!onDuty && stops.any((s) => s.s('status') == 'scheduled'))
                     const Padding(padding: EdgeInsets.only(bottom: 12), child: Note('Turn on duty to mark deliveries.')),
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     child: Row(children: [
-                      _FilterChip('Next ${stops.where((s) => s.s('status') != 'delivered').length}', filter == 'next', () => setState(() => filter = 'next')),
-                      _FilterChip('Done ${stops.where((s) => s.s('status') == 'delivered').length}', filter == 'done', () => setState(() => filter = 'done')),
+                      _FilterChip('Upcoming ${stops.where((s) => s.s('status') != 'delivered').length}', filter == 'next', () => setState(() => filter = 'next')),
+                      if (owner)
+                        Badge(
+                          isLabelVisible: d.i('requests') > 0,
+                          label: Text('${d.i('requests')}'),
+                          backgroundColor: C.orange,
+                          child: _FilterChip('Requests', false, () async {
+                            await push(context, const Requests());
+                            load();
+                          }),
+                        ),
+                      _FilterChip('Completed ${stops.where((s) => s.s('status') == 'delivered').length}', filter == 'done', () => setState(() => filter = 'done')),
+                      IconButton(tooltip: tr('Refresh'), icon: const Icon(Icons.refresh_rounded, color: C.navy), onPressed: load),
                       if (owner && people.length > 1)
                         for (final e in people.entries) _FilterChip('${e.value.$1} ${e.value.$2}', filter == 'm:${e.key}', () => setState(() => filter = 'm:${e.key}')),
                     ]),
@@ -194,14 +244,37 @@ class TodayTabState extends State<TodayTab> {
   }
 }
 
-class _Stat extends StatelessWidget {
-  const _Stat(this.v, this.k);
+class _Tile extends StatelessWidget {
+  const _Tile(this.v, this.k);
   final String v, k;
   @override
-  Widget build(BuildContext context) => Text.rich(TextSpan(children: [
-        TextSpan(text: v, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
-        TextSpan(text: ' ${tr(k)}', style: const TextStyle(color: Color(0xFFCFE3E0))),
-      ]), style: const TextStyle(fontSize: 14));
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        decoration: BoxDecoration(color: C.navyMid, borderRadius: BorderRadius.circular(14)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Tr(v, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 16)),
+          Tr(k, style: const TextStyle(color: C.inkSoft, fontSize: 12.5)),
+        ]),
+      );
+}
+
+class _DaySwitch extends StatelessWidget {
+  const _DaySwitch(this.label, this.on, this.locked, this.onChanged);
+  final String label;
+  final bool on, locked;
+  final ValueChanged<bool> onChanged;
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.only(left: 12, right: 4),
+        decoration: BoxDecoration(color: C.navyMid, borderRadius: BorderRadius.circular(14)),
+        child: Row(children: [
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Tr(label, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+            Tr(locked ? 'Suspended' : (on ? 'ON' : 'OFF'), style: TextStyle(color: on ? C.waterLight : C.marigold, fontSize: 12.5, fontWeight: FontWeight.w700)),
+          ])),
+          Switch(value: on, onChanged: locked ? null : onChanged, trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? C.green : C.inkLine)),
+        ]),
+      );
 }
 
 class _FilterChip extends StatelessWidget {
@@ -258,8 +331,14 @@ class _StopRow extends StatelessWidget {
           ),
           Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
             Tr('${s.i('bottles')}', style: Tx.d(24, color: done ? C.muted : C.ink)),
-            if (!done && !open && onDuty && s.s('status') == 'scheduled')
-              Padding(padding: const EdgeInsets.only(top: 4), child: Btn('Delivered', height: 36, expand: false, icon: Icons.check_rounded, onTap: () => markDelivered(context, s, onChanged))),
+            if (!done && !open && s.s('status') == 'scheduled')
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  if (s.dOrNull('lat') != null) ...[RoundBtn(Icons.navigation_rounded, label: 'Navigate', size: 36, onTap: () => openMaps(s.dOrNull('lat')!, s.dOrNull('lng')!)), const SizedBox(width: 6)],
+                  if (onDuty) Btn('Confirm', height: 36, expand: false, icon: Icons.check_rounded, onTap: () => markDelivered(context, s, onChanged)),
+                ]),
+              ),
           ]),
         ]),
       ),
@@ -267,15 +346,45 @@ class _StopRow extends StatelessWidget {
   }
 }
 
-/// Marks one stop delivered, with the phone's location as proof if the person allowed location.
+/// Confirms one stop at the customer's door: the phone's location must be within 100 m of the
+/// customer's pin (the server checks). Bulk and live orders also need the customer's 4-digit code.
 Future<bool> markDelivered(BuildContext context, Json s, Future<void> Function() onChanged) async {
-  final at = await quietLocation();
-  final r = await run(() => api.post('/partner/deliveries/${s.s('id')}/delivered', {if (at != null) 'lat': at.latitude, if (at != null) 'lng': at.longitude}));
+  final at = await currentLocation();
+  if (at == null) {
+    toast('Turn on location to confirm at the customer’s door.');
+    return false;
+  }
+  String? code;
+  if (s.b('needsCode') && context.mounted) {
+    code = await _askCode(context);
+    if (code == null) return false;
+  }
+  final r = await run(() => api.post('/partner/deliveries/${s.s('id')}/delivered', {'lat': at.latitude, 'lng': at.longitude, if (code != null) 'code': code}));
   if (r == null) return false;
   HapticFeedback.heavyImpact();
   toast(r.b('redelivered') ? 'Marked delivered again. The customer got a message.' : 'Delivered. The customer got a message.');
   await onChanged();
   return true;
+}
+
+Future<String?> _askCode(BuildContext context) {
+  final c = TextEditingController();
+  return sheet<String>(
+    context,
+    (ctx) => Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Tr('Customer’s code', style: Tx.d(24)),
+        const Tr('Ask the customer for the 4-digit code in their JalLink app.', style: Tx.small),
+        const SizedBox(height: 12),
+        Field(label: 'Code', controller: c, keyboard: TextInputType.number, maxLength: 4, autofocus: true),
+        Btn('Confirm delivery', onTap: () async {
+          if (c.text.trim().length != 4) return toast('Enter the 4 digits.');
+          Navigator.pop(ctx, c.text.trim());
+        }),
+      ]),
+    ),
+  );
 }
 
 class _Approval extends StatelessWidget {
@@ -294,6 +403,8 @@ class _Approval extends StatelessWidget {
             const SizedBox(height: 10),
             const Tr('While you wait', style: TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF4A2C00))),
             if (waiting != null && waiting! > 0) Tr(waiting == 1 ? '1 person is waiting near your areas.' : '$waiting people are waiting near your areas.', style: const TextStyle(color: Color(0xFF4A2C00))),
+            const SizedBox(height: 8),
+            Btn('Upload your 7 documents', kind: BtnKind.light, height: 44, icon: Icons.folder_shared_outlined, onTap: () async => push(context, const DocumentsPage())),
             const SizedBox(height: 8),
             Btn('Add your delivery team', kind: BtnKind.light, height: 44, icon: Icons.person_add_alt_rounded, onTap: () async => push(context, const Team())),
           ],
@@ -414,16 +525,22 @@ class _RequestsState extends State<Requests> {
   @override
   Widget build(BuildContext context) => Loader(
         title: 'New requests',
-        load: () => api.get('/partner/requests'),
+        load: () async {
+          final d = await api.get('/partner/requests');
+          final l = await api.get('/partner/live').catchError((_) => <String, dynamic>{});
+          return {...d, 'live': l['items'] ?? const []};
+        },
         builder: (context, d, reload) {
           final all = [...d.l('plans'), ...d.l('bulk')];
           final team = d.l('team');
+          final live = d.l('live');
           return Screen(
             title: 'New requests',
             sub: 'Accept within the time shown, or they go to no one.',
             onRefresh: reload,
             children: [
-              if (all.isEmpty) const Empty(text: 'No requests waiting.', icon: Icons.inbox_outlined),
+              for (final o in live) _LiveCard(o: o, onDone: reload),
+              if (all.isEmpty && live.isEmpty) const Empty(text: 'No requests waiting.', icon: Icons.inbox_outlined),
               for (final r in all) _RequestCard(r: r, team: team, onDone: reload),
             ],
           );
@@ -493,4 +610,36 @@ class _RequestCardState extends State<_RequestCard> {
       ]),
     );
   }
+}
+
+/// A live order: bottles now. The first partner to accept gets it.
+class _LiveCard extends StatelessWidget {
+  const _LiveCard({required this.o, required this.onDone});
+  final Json o;
+  final Future<void> Function() onDone;
+  @override
+  Widget build(BuildContext context) => Box(
+        color: C.marigoldTint,
+        border: false,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Icon(Icons.bolt_rounded, color: C.orange),
+            const SizedBox(width: 6),
+            Expanded(child: Tr('Live order · ${plural(o.i('bottles'), 'bottle')} now', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700))),
+            Tag(o.b('own') ? 'Your customer' : 'Nearby', tone: o.b('own') ? Tone.leaf : Tone.marigold),
+          ]),
+          Tr(o.s('area'), style: Tx.small),
+          KV('You get', rupee(o.i('earn')), color: C.leafText),
+          const SizedBox(height: 8),
+          Row(children: [
+            Expanded(child: Btn('Not now', kind: BtnKind.ghost, height: 46, onTap: () async {
+              if (await run(() => api.post('/partner/live/${o.s('id')}/decline')) != null) await onDone();
+            })),
+            const SizedBox(width: 10),
+            Expanded(child: Btn('Accept', height: 46, onTap: () async {
+              if (await run(() => api.post('/partner/live/${o.s('id')}/accept'), done: 'Yours. It is on today’s list; ask for the code at the door.') != null) await onDone();
+            })),
+          ]),
+        ]),
+      );
 }

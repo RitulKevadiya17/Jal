@@ -2,15 +2,22 @@ import 'package:flutter/material.dart';
 
 /// JalLink colours (the "new look").
 class C {
-  static const paper = Color(0xFFEEF4F3);
+  // 31 Dec 2026 look: navy (#003580 / #0449A0) on a light blue-grey body, green buttons,
+  // orange for the centre Business tab. The old names stay so every screen picks up the new colours.
+  static const paper = Color(0xFFF2F6FA);
   static const surface = Colors.white;
-  static const ink = Color(0xFF10302E);
-  static const muted = Color(0xFF5B7471);
-  static const line = Color(0xFFD5E2E0);
-  static const teal = Color(0xFF0F7C80);
-  static const tealDeep = Color(0xFF0A5457);
-  static const waterLight = Color(0xFF8FDCF2);
-  static const water = Color(0xFF2E8FE6);
+  static const ink = Color(0xFF10233F);
+  static const muted = Color(0xFF55657A);
+  static const line = Color(0xFFDCE5EF);
+  static const teal = Color(0xFF0449A0); // primary navy
+  static const tealDeep = Color(0xFF003580); // deep navy (headers, partner bar)
+  static const navy = Color(0xFF003580);
+  static const navyMid = Color(0xFF0449A0);
+  static const green = Color(0xFF147A20); // main action buttons
+  static const greenTint = Color(0xFFE2F2E4);
+  static const orange = Color(0xFFF57C00); // Business tab
+  static const waterLight = Color(0xFF8FC3F2);
+  static const water = Color(0xFF2E7FE6);
   static const marigold = Color(0xFFF4A428);
   static const marigoldDeep = Color(0xFF9A5B00);
   static const marigoldTint = Color(0xFFFDECCB);
@@ -20,10 +27,10 @@ class C {
   static const red = Color(0xFFD8413A);
   static const redText = Color(0xFFB3322C);
   static const redTint = Color(0xFFFBE3E1);
-  static const tealTint = Color(0xFFD7ECEA);
-  static const segBack = Color(0xFFDCE8E6);
-  static const inkSoft = Color(0xFFA9C7C3);
-  static const inkLine = Color(0xFF24504D);
+  static const tealTint = Color(0xFFDCE7F5);
+  static const segBack = Color(0xFFE1E9F3);
+  static const inkSoft = Color(0xFFA9BBD6);
+  static const inkLine = Color(0xFF1E3A66);
 }
 
 const fontBody = 'AnekLatin';
@@ -70,7 +77,7 @@ ThemeData buildTheme() {
       filled: true,
       fillColor: C.surface,
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-      hintStyle: const TextStyle(color: Color(0xFF8AA19E), fontSize: 16),
+      hintStyle: const TextStyle(color: Color(0xFF8A9AB0), fontSize: 16),
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: C.line, width: 1.5)),
       enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: C.line, width: 1.5)),
       focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: C.ink, width: 1.8)),
@@ -80,7 +87,7 @@ ThemeData buildTheme() {
     ),
     switchTheme: SwitchThemeData(
       thumbColor: WidgetStateProperty.all(Colors.white),
-      trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? C.teal : const Color(0xFFC5D3D1)),
+      trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? C.teal : const Color(0xFFC5D0DE)),
       trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
     ),
     checkboxTheme: CheckboxThemeData(

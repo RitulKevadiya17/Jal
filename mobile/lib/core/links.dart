@@ -36,3 +36,10 @@ Future<void> openWeb(String url) async {
 /// so by default they live at the same address as the API.
 const _siteOverride = String.fromEnvironment('SITE_URL');
 const siteUrl = _siteOverride == '' ? apiUrl : _siteOverride;
+
+/// Share text through WhatsApp (the person picks the chat). Falls back to the share link in a browser.
+Future<void> shareText(String text) async {
+  final uri = Uri.parse('https://wa.me/?text=${Uri.encodeComponent(text)}');
+  final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+  if (!ok) toast('Could not open WhatsApp.');
+}

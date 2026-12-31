@@ -104,7 +104,9 @@
   // ------------------------------------------------------------------ navigation
   const PAGES = [
     ['today', 'Today', 'grid'], ['partners', 'Partners', 'route', 'partners'], ['customers', 'Customers', 'users'], ['disputes', 'Disputes', 'flag', 'disputes'],
-    ['money', 'Money', 'wallet', 'money'], ['stages', 'Stages and referrals', 'drop', 'stages'], ['managers', 'Managers', 'user'], ['support', 'Support', 'chat', 'support'],
+    ['notices', 'Notices', 'flag', 'notices'], ['documents', 'Documents', 'shield', 'documents'],
+    ['money', 'Money', 'wallet', 'money'], ['stages', 'Stages and referrals', 'drop', 'stages'], ['managers', 'Managers', 'user'], ['support', 'Help requests', 'chat', 'support'],
+    ['business', 'Business Contact', 'search', 'business'], ['banners', 'Ads and banners', 'grid'],
     ['settings', 'Settings', 'gear'], ['admins', 'Admin users', 'shield'],
   ];
   function drawNav(cur) {
@@ -114,7 +116,9 @@
   async function refreshCounts() {
     try {
       const t = await api('GET', '/admin/today');
-      counts = { partners: t.partners.waiting, disputes: t.disputes.length, money: t.withdrawals.length, stages: t.stages.length + t.referrals.length, support: t.support.length };
+      const q = await api('GET', '/admin/queue').catch(() => ({}));
+      counts = { partners: t.partners.waiting, disputes: t.disputes.length, money: t.withdrawals.length + (q.bank || 0), stages: t.stages.length + t.referrals.length, support: q.tickets ?? t.support.length,
+        notices: q.notices, documents: q.documents, business: (q.listings || 0) + (q.reports || 0) };
     } catch { /* counts are optional */ }
   }
 
@@ -370,7 +374,7 @@
     return head('Stages and referrals', 'Bonuses go to the owner’s wallet') +
       '<h2>Stages reached</h2>' + table(['Partner', 'Reached', 'Lifetime bottles', 'Reward', ''], r.events.map((e) => `<tr><td><b>${esc(e.business_name)}</b><small>${esc(e.name)} · ${phone(e.phone)}</small></td>
         <td>${esc(cap(e.stage))}<small>${dt(e.created_at)}</small></td><td class="num">${Number(e.bottles || 0).toLocaleString('en-IN')}</td><td>${e.reward ? rupee(e.reward) : 'Mediclaim or school fees, arranged by JalLink'}</td>
-        <td>${['to_pay', 'to_arrange'].includes(e.status) && me.can.stages ? `<button class="btn p" data-stage="${e.id}">${e.status === 'to_pay' ? 'Pay to wallet' : 'Mark arranged'}</button>` : st(e.status)}</td></tr>`), 'No stages reached yet.') +
+        <td>${['to_approve', 'to_pay', 'to_arrange'].includes(e.status) && me.can.stages ? `<button class="btn p" data-stage="${e.id}">${e.reward > 0 ? 'Approve and pay ' + rupee(e.reward) : 'Approve and arrange' + (e.choice ? ' (' + esc(e.choice === 'school' ? 'school fees' : 'mediclaim') + ')' : '')}</button>` : st(e.status)}</td></tr>`), 'No stages reached yet.') +
       '<h2>Partner referrals</h2>' + table(['New partner', 'Referred by', 'Status', ''], r.referrals.map((x) => `<tr><td>${esc(x.referred)}</td><td>${esc(x.referrer)}<small>${esc(x.by_name)}</small></td><td>${st(x.status)}</td>
         <td>${x.status === 'qualified' && me.can.stages ? `<button class="btn p" data-ref="${x.id}">Pay bonus</button>` : ''}</td></tr>`), 'No referrals yet.');
   };
@@ -503,6 +507,136 @@
       if (f) act(b, () => api('PUT', '/admin/admins/' + d.edit, { name: f.name, role: f.role, active: f.active === 'true' }), 'Saved.');
     });
   };
+
+  // ================================================================== 31 Dec 2026 screens
+  Object.assign(STATUS, { warning: ['Warning', 'warn'], penalty: ['Penalty', 'bad'], dismissed: ['No action', 'grey'], verified: ['Verified', 'ok'], rejected: ['Rejected', 'bad'],
+    removed: ['Removed', 'grey'], to_approve: ['To check', 'warn'], resolved: ['Resolved', 'grey'], not_tempo: ['Not a tempo', 'grey'] });
+  const NOTICE = { not_received: 'Not received', gps_away: 'Confirmed away from customer', no_delivery: 'No delivery', complaint: 'Complaint' };
+  // Private files (documents) need the admin token, so they open as a blob.
+  async function openFile(url) {
+    const r = await fetch(API + url, { headers: { authorization: 'Bearer ' + token } });
+    if (!r.ok) return toast('Could not open the file.', true);
+    window.open(URL.createObjectURL(await r.blob()), '_blank', 'noopener');
+  }
+  async function upload(file, path = '/admin/files') {
+    const data = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1]); fr.onerror = rej; fr.readAsDataURL(file); });
+    return api('POST', path, { purpose: 'banner', mime: file.type, data });
+  }
+
+  // ---- Notices: complaints with proof, the partner explains in 24 h, then warning or penalty
+  state.noticeTab = 'open';
+  VIEWS.notices = async () => {
+    const r = await api('GET', '/admin/notices' + (state.noticeTab === 'all' ? '' : '?status=open'));
+    return head('Notices', 'First proven notice in 3 months is a warning; then ₹500 each. Two penalties in a month: 2 days suspended.', me.can.partners ? '<button class="btn p" data-a="raise">Raise a notice</button>' : '') +
+      seg([['open', 'Open'], ['all', 'All']], state.noticeTab, 'noticeTab') +
+      table(['Partner', 'What', 'Proof', 'Partner says', 'Status', ''], r.items.map((n) => `<tr><td><b>${esc(n.business_name)}</b><small>${esc(n.code)}</small></td>
+        <td>${esc(NOTICE[n.kind] || n.kind)}<small>${dt(n.created_at)}${n.away_m ? ` · ${n.away_m} m away` : ''}</small></td><td>${esc(n.details || '—')}</td>
+        <td>${n.explanation ? esc(n.explanation) : `<span class="muted">Until ${dt(n.explain_by)}</span>`}</td><td>${st(n.status)}${n.amount ? `<small>${rupee(n.amount)}</small>` : ''}</td>
+        <td>${n.status === 'open' && me.can.partners ? `<button class="btn red" data-proven="${n.id}" data-next="${n.next}">Proven (${n.next === 'penalty' ? '₹500' : 'warning'})</button> <button class="btn" data-dismiss="${n.id}">No action</button>` : ''}</td></tr>`), 'No notices.');
+  };
+  WIRES.notices = () => {
+    wireSeg();
+    on('[data-a=raise]', async (b) => {
+      const f = await ask({ title: 'Raise a notice', text: 'The partner is told at once and has 24 hours to explain.', fields: [
+        { name: 'partnerId', label: 'Partner code (JL-P0001)', required: true },
+        { name: 'kind', label: 'What happened', type: 'select', options: Object.entries(NOTICE) },
+        { name: 'details', label: 'Details and proof (photos, call record, GPS)', type: 'textarea' }], ok: 'Send to partner' });
+      if (f) act(b, () => api('POST', '/admin/notices', f), 'Notice sent.');
+    });
+    on('[data-proven]', async (b, d) => { if (confirm(d.next === 'penalty' ? '₹500 will be taken from the partner’s wallet. Continue?' : 'Give a warning?')) act(b, () => api('POST', `/admin/notices/${d.proven}/decide`, { decision: 'proven' }), 'Done.'); });
+    on('[data-dismiss]', (b, d) => act(b, () => api('POST', `/admin/notices/${d.dismiss}/decide`, { decision: 'dismiss' }), 'Closed.'));
+  };
+
+  // ---- Documents and bank changes
+  state.docTab = 'pending';
+  const DOCN = { vehicle: 'Vehicle photo', rc: 'Vehicle RC', licence: 'Driving licence', aadhaar: 'Aadhaar', pan: 'PAN', gst: 'GST', light_bill: 'Light bill' };
+  VIEWS.documents = async () => {
+    const r = await api('GET', '/admin/documents' + (state.docTab === 'all' ? '' : '?status=pending'));
+    const b = me.can.money ? await api('GET', '/admin/bank-changes') : { items: [] };
+    return head('Documents', 'Partners go live after the 7 documents are checked.') + seg([['pending', 'To check'], ['all', 'All']], state.docTab, 'docTab') +
+      table(['Partner', 'Document', 'Number', 'Uploaded', 'Status', ''], r.items.map((x) => `<tr><td><b>${esc(x.business_name)}</b><small>${esc(x.code)}${x.vehicle ? ' · ' + esc(cap(x.vehicle)) : ''}</small></td>
+        <td>${esc(DOCN[x.kind])}</td><td>${x.number_last4 ? `•••• ${esc(x.number_last4)} <button class="btn" data-num="${x.partner_id}" data-kind="${x.kind}">Show</button>` : '—'}</td><td>${dt(x.updated_at)}</td>
+        <td>${st(x.status)}${x.reason ? `<small>${esc(x.reason)}</small>` : ''}</td>
+        <td><button class="btn" data-file="/files/${x.file}">Open</button> ${x.status === 'pending' && me.can.partners ? `<button class="btn p" data-ok="${x.partner_id}" data-kind="${x.kind}">Verify</button> <button class="btn red" data-no="${x.partner_id}" data-kind="${x.kind}">Reject</button>` : ''}</td></tr>`), 'Nothing to check.') +
+      (me.can.money ? '<h2>Bank account changes</h2>' + table(['Partner', 'Old', 'New', 'Asked', ''], b.items.map((x) => `<tr><td><b>${esc(x.business_name)}</b><small>${esc(x.code)}</small></td>
+        <td>${esc(x.old_holder || '—')}<small>•••• ${esc(x.old_last4 || '—')}</small></td><td>${esc(x.holder)}<small>•••• ${esc(x.last4)} · ${esc(x.ifsc)}</small></td><td>${dt(x.created_at)}</td>
+        <td>${x.status === 'requested' ? `<button class="btn p" data-bank="${x.id}" data-d="approve">Approve</button> <button class="btn red" data-bank="${x.id}" data-d="reject">Reject</button>` : st(x.status)}</td></tr>`), 'No bank changes.') : '');
+  };
+  WIRES.documents = () => {
+    wireSeg();
+    on('[data-file]', (b, d) => openFile(d.file));
+    on('[data-num]', async (b, d) => { try { const r = await api('GET', `/admin/documents/${d.num}/${d.kind}/number`); b.replaceWith(document.createTextNode(r.number)); } catch (e) { toast(e.message, true); } });
+    on('[data-ok]', (b, d) => act(b, () => api('POST', `/admin/documents/${d.ok}/${d.kind}`, { decision: 'verify' }), 'Verified.'));
+    on('[data-no]', async (b, d) => { const f = await ask({ title: 'Reject document', fields: [{ name: 'reason', label: 'What is wrong (the partner sees this)', required: true, placeholder: 'Photo is blurry' }], ok: 'Reject', danger: true }); if (f) act(b, () => api('POST', `/admin/documents/${d.no}/${d.kind}`, { decision: 'reject', reason: f.reason }), 'Rejected.'); });
+    on('[data-bank]', (b, d) => act(b, () => api('POST', `/admin/bank-changes/${d.bank}`, { decision: d.d }), 'Done.'));
+  };
+
+  // ---- Business Contact listings and reports
+  state.bizTab = 'pending';
+  VIEWS.business = async () => {
+    const r = await api('GET', '/admin/listings' + (state.bizTab === 'all' ? '' : '?status=pending'));
+    const cats = Object.fromEntries(r.categories.map((c) => [c.code, c.name]));
+    return head('Business Contact', 'Free listings from users. Approve before they show.') + seg([['pending', 'To check'], ['all', 'All']], state.bizTab, 'bizTab') +
+      table(['Business', 'Category', 'Area', 'Phone', 'Owner', 'Status', ''], r.items.map((l) => `<tr><td><b>${esc(l.name)}</b><small>${esc(l.address)}</small></td><td>${esc(cats[l.category] || l.category)}</td>
+        <td>${esc(l.area)}<small>${esc(l.city)}</small></td><td>${phone(l.phone)}</td><td>${esc(l.owner || '—')}<small>${phone(l.owner_phone)}</small></td>
+        <td>${st(l.status)}${l.rating ? `<small>★ ${l.rating}</small>` : ''}${l.open_reports ? `<small class="bad">${l.open_reports} report(s)</small>` : ''}</td>
+        <td>${l.photo ? `<button class="btn" data-file="/files/${l.photo}">Photo</button> ` : ''}${me.can.customers ? (l.status === 'approved' ? `<button class="btn" data-biz="${l.id}" data-d="suspend">Pause</button> <button class="btn red" data-biz="${l.id}" data-d="remove">Remove</button>`
+          : l.status === 'removed' ? '' : `<button class="btn p" data-biz="${l.id}" data-d="approve">Approve</button> <button class="btn red" data-biz="${l.id}" data-d="reject">Reject</button>`) : ''}</td></tr>`), 'Nothing to check.') +
+      '<h2>Reports from users</h2>' + table(['Business', 'Report', 'By', 'When', ''], r.reports.map((x) => `<tr><td>${esc(x.listing)}</td><td>${x.reason === 'wrong_number' ? 'Wrong number' : 'Closed down'}${x.note ? `<small>${esc(x.note)}</small>` : ''}</td>
+        <td>${esc(x.by_name || '—')}</td><td>${dt(x.created_at)}</td><td><button class="btn" data-rep="${x.id}">Resolved</button></td></tr>`), 'No reports.');
+  };
+  WIRES.business = () => {
+    wireSeg();
+    on('[data-file]', (b, d) => window.open(API + d.file, '_blank', 'noopener'));
+    on('[data-biz]', async (b, d) => {
+      let reason = null;
+      if (d.d === 'reject' || d.d === 'suspend' || d.d === 'remove') { const f = await ask({ title: 'Reason', fields: [{ name: 'reason', label: 'The owner sees this', required: true }], ok: 'Save', danger: true }); if (!f) return; reason = f.reason; }
+      act(b, () => api('POST', `/admin/listings/${d.biz}`, { decision: d.d, reason }), 'Saved.');
+    });
+    on('[data-rep]', (b, d) => act(b, () => api('POST', `/admin/biz-reports/${d.rep}/resolve`), 'Resolved.'));
+  };
+
+  // ---- Banners: Home ads (change every 4 seconds, marked "Ad") and Business Contact info
+  VIEWS.banners = async () => {
+    const r = await api('GET', '/admin/banners');
+    return head('Ads and banners', 'Home ads show in the customer app with an “Ad” label.', me.can.settings ? '<button class="btn p" data-a="add">Add banner</button>' : '') +
+      table(['Where', 'Title', 'Link', 'Dates', 'Taps', ''], r.items.map((x) => `<tr><td>${x.place === 'home_ad' ? 'Home ad' : 'Business info'}</td>
+        <td>${x.image ? `<img src="${esc(x.image.startsWith('/') ? API + x.image : x.image)}" alt="" style="height:36px;border-radius:6px;vertical-align:middle;margin-right:8px">` : ''}<b>${esc(x.title)}</b><small>${esc(x.subtitle || '')}</small></td>
+        <td>${x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.link.replace(/^https:\/\//, '').slice(0, 30))}</a>` : '—'}</td><td>${x.starts_on ? dt(x.starts_on, false) : 'Now'} – ${x.ends_on ? dt(x.ends_on, false) : 'no end'}</td>
+        <td>${x.clicks}</td><td>${x.active ? chip('On', 'ok') : chip('Off', 'grey')} ${me.can.settings && x.active ? `<button class="btn" data-off="${x.id}">Turn off</button>` : ''}</td></tr>`), 'No banners yet.');
+  };
+  WIRES.banners = () => {
+    on('[data-a=add]', async (b) => {
+      const f = await ask({ title: 'Add banner', fields: [
+        { name: 'place', label: 'Where', type: 'select', options: [['home_ad', 'Home ad (customer Home)'], ['biz_info', 'Business Contact info']] },
+        { name: 'title', label: 'Title', required: true }, { name: 'subtitle', label: 'Line under the title' },
+        { name: 'image', label: 'Image', type: 'file' }, { name: 'link', label: 'Link on tap (https://…)', placeholder: 'https://' },
+        { name: 'startsOn', label: 'From', type: 'date' }, { name: 'endsOn', label: 'Until', type: 'date' }], ok: 'Add' });
+      if (!f) return;
+      act(b, async () => {
+        let image = null;
+        if (f.image && f.image.size) image = (await upload(f.image)).url;
+        await api('POST', '/admin/banners', { ...f, image, link: f.link || null });
+      }, 'Added.');
+    });
+    on('[data-off]', (b, d) => act(b, () => api('DELETE', '/admin/banners/' + d.off), 'Turned off.'));
+  };
+
+  // ---- Help tickets with replies (replaces the plain support list)
+  VIEWS.support = async (id) => {
+    if (id) {
+      const s = await api('GET', '/admin/tickets/' + id);
+      return head(esc(s.code || 'Request'), `${esc(s.name || '—')} · ${phone(s.phone)} · ${esc(s.category || cap(s.kind))}`, '<button class="btn" data-go="#/support">Back</button>') +
+        `<div class="card"><p>${esc(s.message)}</p><small class="muted">${dt(s.created_at)}</small></div>` +
+        s.replies.map((r) => `<div class="card" style="${r.from_admin ? 'border-left:3px solid #0449A0' : ''}"><b>${r.from_admin ? 'JalLink' : esc(s.name || 'Customer')}</b><p>${esc(r.body)}</p><small class="muted">${dt(r.created_at)}</small></div>`).join('') +
+        (me.can.support ? `<div class="card"><label class="field"><span>Reply</span><textarea id="rep"></textarea></label><div class="actions"><button class="btn" data-send="${s.id}" data-close="0">Send</button> <button class="btn p" data-send="${s.id}" data-close="1">Send and close</button></div></div>` : '');
+    }
+    const r = await api('GET', '/admin/support');
+    return head('Help requests', 'Tickets from the Help screen. Tap a row to reply.') +
+      table(['Ticket', 'Who', 'Topic', 'Message', 'When', ''], r.items.map((s) => `<tr data-go="#/support/${s.id}" style="cursor:pointer"><td><b>${esc(s.code || '—')}</b></td><td><b>${esc(s.name || '—')}</b><small>${phone(s.phone)}</small></td>
+        <td>${esc(s.category || cap(s.kind))}</td><td>${esc(String(s.message || '').slice(0, 120))}</td><td>${dt(s.created_at)}</td><td>${st(s.status === 'closed' ? 'closed_s' : s.status)}</td></tr>`), 'No help requests.');
+  };
+  WIRES.support = () => on('[data-send]', (b, d) => { const v = $('#rep', main).value.trim(); if (!v) return toast('Write a reply.', true); act(b, () => api('POST', `/admin/tickets/${d.send}/reply`, { message: v, close: d.close === '1' }), 'Sent.'); });
 
   if (token) start(); else showLogin();
 })();

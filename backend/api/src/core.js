@@ -192,9 +192,42 @@ async function activatePlan(t, plan, memberId) {
   } else {
     await t.query(`UPDATE plans SET status = 'active', start_date = $2, valid_till = $3, accepted_at = now(), member_id = COALESCE($4, member_id) WHERE id = $1`, [plan.id, start, till, memberId]);
   }
-  await payLevelCredits(t, plan, payment);
+  await useFreeBottles(t, plan.customer_id, plan.free_used, { planId: plan.id });
+  await rewardReferrer(t, plan);
   return { start, status };
 }
+
+// ---------------------------------------------------------------- free bottles (referral rewards)
+async function freeBalance(t, customerId) {
+  const r = await t.one('SELECT COALESCE(SUM(delta),0)::int AS n FROM free_bottles WHERE customer_id = $1', [customerId]);
+  return r.n;
+}
+// Free bottles leave the balance only after the payment went through; never more than are there.
+async function useFreeBottles(t, customerId, n, { planId = null, bulkId = null } = {}) {
+  if (!(n > 0)) return 0;
+  await t.query('SELECT 1 FROM customers WHERE user_id = $1 FOR UPDATE', [customerId]);
+  const take = Math.min(n, await freeBalance(t, customerId));
+  if (take > 0) await t.query(`INSERT INTO free_bottles(customer_id, delta, kind, plan_id, bulk_id, note) VALUES ($1,$2,$3,$4,$5,$6)`,
+    [customerId, -take, bulkId ? 'bulk' : 'renewal', planId, bulkId, bulkId ? 'Used for a bulk order' : 'Used in plan renewal']);
+  return take;
+}
+// A linked friend's renewal (any paid plan after their first) gives the friend who invited them 1 free bottle.
+// Joining alone gives nothing. One reward per renewal (unique on the plan).
+async function rewardReferrer(t, plan) {
+  const c = await t.one('SELECT referred_by FROM customers WHERE user_id = $1', [plan.customer_id]);
+  if (!c || !c.referred_by) return;
+  const earlier = await t.one(`SELECT count(*)::int AS n FROM plans WHERE customer_id = $1 AND id <> $2 AND accepted_at IS NOT NULL AND status IN ('active','ended')`, [plan.customer_id, plan.id]);
+  if (!earlier.n) return;
+  const ref = await t.one(`SELECT u.id FROM users u WHERE u.id = $1 AND u.status = 'active'`, [c.referred_by]);
+  if (!ref) return;
+  const ins = await t.one(`INSERT INTO free_bottles(customer_id, delta, kind, friend_id, plan_id, note) VALUES ($1, 1, 'referral', $2, $3, 'Friend renewed')
+    ON CONFLICT (plan_id) WHERE kind = 'referral' DO NOTHING RETURNING id`, [ref.id, plan.customer_id, plan.id]);
+  if (ins) {
+    const f = await t.one('SELECT name FROM users WHERE id = $1', [plan.customer_id]);
+    await notify(t, ref.id, 'free_bottle', 'You got 1 free bottle', `${maskName(f && f.name)} renewed their plan. Use it on your next renewal or a bulk order.`, {});
+  }
+}
+const maskName = (n) => { const s = String(n || '').trim(); return s ? s.slice(0, 2) + '***' : 'A friend'; };
 // A queued renewal (start 2999) begins the day after `endDate`.
 async function startQueued(t, customerId, endDate) {
   const q = await t.one(`SELECT * FROM plans WHERE customer_id = $1 AND status = 'active' AND start_date = '2999-01-01' ORDER BY created_at LIMIT 1`, [customerId]);
@@ -211,6 +244,11 @@ async function endPlan(t, plan, reason) {
   const next = await startQueued(t, plan.customer_id, L.today());
   if (!next && reason !== 'cancelled') await notify(t, plan.customer_id, 'plan_ended', 'Your plan has ended', reason === 'used' ? 'All bottles were delivered. Renew to keep your mornings going.' : 'Its validity ended. Buy a new plan to continue.', {});
   return { next, endedLevels: ended.length };
+}
+
+async function tellPartner(t, plan, title, body) {
+  const p = await t.one('SELECT owner_id FROM partners WHERE id = $1', [plan.partner_id]);
+  if (p) await notify(t, p.owner_id, 'customer_left', title, body, { planId: plan.id });
 }
 
 // ---------------------------------------------------------------- deliveries
@@ -246,10 +284,10 @@ async function addLifetime(t, partnerId, n) {
     // Record every stage passed (a big jump may pass two).
     for (const st of S.stages.filter((s) => s.from <= p.lifetime_bottles)) {
       await t.query(`INSERT INTO stage_events(partner_id, stage, bottles, reward, status) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
-        [partnerId, st.code, p.lifetime_bottles, st.reward_paise || 0, st.reward_paise > 0 ? 'to_pay' : 'to_arrange']);
+        [partnerId, st.code, p.lifetime_bottles, st.reward_paise || 0, 'to_approve']);
     }
     await t.query('UPDATE partners SET stage = $2 WHERE id = $1', [partnerId, stage]);
-    await notify(t, p.owner_id, 'stage', `You reached ${def.name}`, def.reward_paise ? `${L.rupee(def.reward_paise)} bonus is on its way to your wallet.` : `${def.benefit}. JalLink will call you to arrange it.`, { stage });
+    await notify(t, p.owner_id, 'stage', `You reached ${def.name}`, def.reward_paise ? `${L.rupee(def.reward_paise)} reward comes to your wallet after JalLink checks your deliveries.` : `${def.benefit}. Choose one in Stage; JalLink arranges it after checking.`, { stage });
   }
 }
 
@@ -284,7 +322,10 @@ async function wallet(t, partnerId) {
 // Deletes a person's account: running plans end (no refund), held payments are released, levels and
 // credit end, address and personal details are wiped. Phone and money records stay, as the law requires.
 async function deleteAccount(t, userId) {
-  for (const p of await t.many(`SELECT * FROM plans WHERE customer_id = $1 AND status = 'active'`, [userId])) await endPlan(t, p, 'cancelled');
+  for (const p of await t.many(`SELECT * FROM plans WHERE customer_id = $1 AND status = 'active'`, [userId])) {
+    await endPlan(t, p, 'cancelled');
+    await tellPartner(t, p, 'A customer closed their JalLink account', 'Their stops are removed from your list from tomorrow.');
+  }
   for (const p of await t.many(`SELECT * FROM plans WHERE customer_id = $1 AND status = 'requested'`, [userId])) {
     await t.query(`UPDATE plans SET status = 'cancelled' WHERE id = $1`, [p.id]);
     const pm = await t.one('SELECT * FROM payments WHERE plan_id = $1', [p.id]);
@@ -293,6 +334,10 @@ async function deleteAccount(t, userId) {
   await t.query(`UPDATE levels SET status = 'ended', ended_at = now(), end_reason = 'account_deleted' WHERE status IN ('pending','active') AND (giver_id = $1 OR receiver_id = $1)`, [userId]);
   const bal = await creditBalance(t, userId);
   if (bal) await t.query(`INSERT INTO credit_ledger(customer_id, amount, kind, note) VALUES ($1,$2,'adjust','Account deleted')`, [userId, -bal]);
+  // Unused free bottles expire; the business listing is removed; partners are told.
+  const fb = await freeBalance(t, userId);
+  if (fb > 0) await t.query(`INSERT INTO free_bottles(customer_id, delta, kind, note) VALUES ($1,$2,'expired','Account deleted')`, [userId, -fb]);
+  await t.query(`UPDATE biz_listings SET status = 'removed', removed_at = now() WHERE owner_id = $1 AND status <> 'removed'`, [userId]);
   await t.query(`UPDATE partner_members SET status = 'removed' WHERE user_id = $1`, [userId]);
   await t.query(`UPDATE customers SET lat = NULL, lng = NULL, society = NULL, flat = NULL, road = NULL, landmark = NULL, area = NULL, pincode = NULL, delivery_note = NULL WHERE user_id = $1`, [userId]);
   await t.query(`UPDATE users SET status = 'deleted', deleted_at = now(), name = NULL, email = NULL, emergency_phone = NULL WHERE id = $1`, [userId]);
@@ -301,5 +346,5 @@ async function deleteAccount(t, userId) {
 }
 
 module.exports = {
-  deleteAccount, init, settings, resetSettings, slotLabel, notify, creditBalance, matchPartners, planExtras, project, pdates, deliverer, materialize, lockedFor,
+  deleteAccount, freeBalance, useFreeBottles, rewardReferrer, maskName, tellPartner, init, settings, resetSettings, slotLabel, notify, creditBalance, matchPartners, planExtras, project, pdates, deliverer, materialize, lockedFor,
   capturePayment, releasePayment, payLevelCredits, activatePlan, startQueued, endPlan, markDelivered, addLifetime, giveBottleBack, wallet };

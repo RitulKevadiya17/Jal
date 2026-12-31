@@ -42,11 +42,11 @@ class _PartnerShellState extends State<PartnerShell> with WidgetsBindingObserver
         dark: true,
         tabs: widget.member
             ? [
-                TabItem(Icons.route_outlined, 'Today', TodayTab(key: _today)),
+                TabItem(Icons.home_outlined, 'Home', TodayTab(key: _today)),
                 const TabItem(Icons.person_outline_rounded, 'Account', PartnerAccountTab()),
               ]
             : [
-                TabItem(Icons.route_outlined, 'Today', TodayTab(key: _today)),
+                TabItem(Icons.home_outlined, 'Home', TodayTab(key: _today)),
                 const TabItem(Icons.water_drop_outlined, 'Stage', StageTab()),
                 const TabItem(Icons.account_balance_wallet_outlined, 'Wallet', WalletTab()),
                 const TabItem(Icons.person_outline_rounded, 'Account', PartnerAccountTab()),

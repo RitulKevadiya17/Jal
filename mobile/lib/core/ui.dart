@@ -160,7 +160,7 @@ class _BtnState extends State<Btn> {
   @override
   Widget build(BuildContext context) {
     final (bg, fg, border) = switch (widget.kind) {
-      BtnKind.primary => (C.teal, Colors.white, null),
+      BtnKind.primary => (C.green, Colors.white, null),
       BtnKind.ghost => (C.surface, C.ink, const BorderSide(color: C.ink, width: 1.5)),
       BtnKind.danger => (C.surface, C.redText, const BorderSide(color: C.red, width: 1.5)),
       BtnKind.marigold => (C.marigold, const Color(0xFF2B1A00), null),
@@ -805,11 +805,13 @@ void goRoot(Widget page) => navigatorKey.currentState?.pushAndRemoveUntil(Materi
 // ============================================================ tabs
 
 class TabItem {
-  const TabItem(this.icon, this.label, this.page, {this.badge = 0});
+  const TabItem(this.icon, this.label, this.page, {this.badge = 0, this.center = false});
   final IconData icon;
   final String label;
   final Widget page;
   final int badge;
+  /// The larger orange tab in the middle (customer Business).
+  final bool center;
 }
 
 /// Bottom tabs used by both apps.
@@ -827,7 +829,7 @@ class TabsShellState extends State<TabsShell> {
   void go(int i) => setState(() => index = i);
   @override
   Widget build(BuildContext context) {
-    final bg = widget.dark ? C.ink : C.surface;
+    final bg = widget.dark ? C.navy : C.surface;
     final on = widget.dark ? C.marigold : C.teal;
     final off = widget.dark ? C.inkSoft : C.muted;
     return Scaffold(
@@ -846,23 +848,31 @@ class TabsShellState extends State<TabsShell> {
                   child: InkWell(
                     onTap: () => setState(() => index = i),
                     child: Padding(
-                      padding: const EdgeInsets.only(top: 9, bottom: 10),
+                      padding: EdgeInsets.only(top: widget.tabs[i].center ? 4 : 9, bottom: 10),
                       child: Column(mainAxisSize: MainAxisSize.min, children: [
                         Badge(
                           isLabelVisible: widget.tabs[i].badge > 0,
                           backgroundColor: C.marigold,
                           textColor: const Color(0xFF2B1A00),
                           label: Tr('${widget.tabs[i].badge}'),
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 180),
-                            width: 52,
-                            height: 30,
-                            decoration: BoxDecoration(color: i == index ? on.withValues(alpha: 0.14) : Colors.transparent, borderRadius: BorderRadius.circular(15)),
-                            child: Icon(widget.tabs[i].icon, size: 22, color: i == index ? on : off),
-                          ),
+                          child: widget.tabs[i].center
+                              ? Container(
+                                  width: 50,
+                                  height: 50,
+                                  margin: const EdgeInsets.only(top: 0),
+                                  decoration: BoxDecoration(color: C.orange, shape: BoxShape.circle, border: Border.all(color: i == index ? C.navy : Colors.white, width: 3)),
+                                  child: Icon(widget.tabs[i].icon, size: 26, color: Colors.white),
+                                )
+                              : AnimatedContainer(
+                                  duration: const Duration(milliseconds: 180),
+                                  width: 52,
+                                  height: 30,
+                                  decoration: BoxDecoration(color: i == index ? on.withValues(alpha: 0.14) : Colors.transparent, borderRadius: BorderRadius.circular(15)),
+                                  child: Icon(widget.tabs[i].icon, size: 22, color: i == index ? on : off),
+                                ),
                         ),
                         const SizedBox(height: 3),
-                        ExcludeSemantics(child: Tr(widget.tabs[i].label, style: TextStyle(fontSize: 12.5, fontWeight: i == index ? FontWeight.w600 : FontWeight.w500, color: i == index ? on : off))),
+                        ExcludeSemantics(child: Tr(widget.tabs[i].label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, fontWeight: i == index ? FontWeight.w600 : FontWeight.w500, color: widget.tabs[i].center ? C.orange : (i == index ? on : off)))),
                       ]),
                     ),
                   ),
@@ -875,6 +885,9 @@ class TabsShellState extends State<TabsShell> {
   }
 }
 
+/// Set by the app to save the language on the server too.
+void Function(String)? onLangChanged;
+
 /// Language choice sheet, from Account. The screens change at once.
 Future<void> chooseLanguage(BuildContext context) => sheet<void>(
       context,
@@ -883,14 +896,16 @@ Future<void> chooseLanguage(BuildContext context) => sheet<void>(
         const SizedBox(height: 6),
         const Tr('You can change it any time in Account.', style: Tx.small),
         const SizedBox(height: 14),
-        for (final (code, label) in const [('en', 'English'), ('gu', 'ગુજરાતી')])
+        for (final (code, label) in const [('gu', 'ગુજરાતી'), ('hi', 'हिन्दी'), ('en', 'English')])
           ListTile(
             contentPadding: EdgeInsets.zero,
             selected: lang.value == code,
             leading: Icon(lang.value == code ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded, color: lang.value == code ? C.teal : C.muted),
             title: Text(label, style: Tx.strong),
+            subtitle: code == 'hi' ? const Text('Hindi screens are coming soon; English is shown until then.', style: Tx.small) : null,
             onTap: () async {
               await setLang(code);
+              onLangChanged?.call(code);
               if (ctx.mounted) Navigator.pop(ctx);
             },
           ),

@@ -232,13 +232,15 @@ module.exports = ({ db, route, core, can }) => {
 
   // ---------------------------------------------------------------- stages and referrals
   route('GET', '/admin/stages', 'admin', async () => ({
-    events: await db.many(`SELECT e.*, p.business_name, u.name, u.phone FROM stage_events e JOIN partners p ON p.id = e.partner_id JOIN users u ON u.id = p.owner_id ORDER BY e.status IN ('to_pay','to_arrange') DESC, e.created_at DESC LIMIT 100`),
+    events: await db.many(`SELECT e.*, p.business_name, u.name, u.phone FROM stage_events e JOIN partners p ON p.id = e.partner_id JOIN users u ON u.id = p.owner_id ORDER BY e.status IN ('to_approve','to_pay','to_arrange') DESC, e.created_at DESC LIMIT 100`),
     referrals: await db.many(`SELECT r.*, p.business_name AS referred, rp.business_name AS referrer, u.name AS by_name FROM partner_referrals r JOIN partners p ON p.id = r.referred_partner
       JOIN partners rp ON rp.id = r.referrer_partner JOIN users u ON u.id = r.referrer_user ORDER BY r.created_at DESC LIMIT 100`),
   }));
   route('POST', '/admin/stages/:id/done', 'admin:stages', async ({ admin, params }) => db.tx(async (t) => {
-    const e = await t.one(`SELECT * FROM stage_events WHERE id = $1 AND status IN ('to_pay','to_arrange') FOR UPDATE`, [params.id]);
+    const e = await t.one(`SELECT * FROM stage_events WHERE id = $1 AND status IN ('to_approve','to_pay','to_arrange') FOR UPDATE`, [params.id]);
     if (!e) throw conflict('closed', 'Already done.');
+    // Approved after checking the deliveries: money rewards are paid now, the benefit is arranged.
+    if (e.status === 'to_approve') e.status = e.reward > 0 ? 'to_pay' : 'to_arrange';
     const p = await t.one('SELECT owner_id FROM partners WHERE id = $1', [e.partner_id]);
     if (e.status === 'to_pay') {
       await t.query(`INSERT INTO wallet_ledger(partner_id, amount, kind, ref, available_at) VALUES ($1,$2,'stage_bonus',$3, now())`, [e.partner_id, e.reward, e.stage]);

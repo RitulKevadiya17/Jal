@@ -11,6 +11,8 @@ import '../../data/json.dart';
 import '../../data/payments.dart';
 import '../../data/session.dart';
 import 'buy.dart';
+import 'live_order.dart';
+import '../common/upload.dart';
 import '../../core/i18n.dart';
 
 class HomeTab extends StatelessWidget {
@@ -43,6 +45,8 @@ class HomeTab extends StatelessWidget {
                       _Bell(count: me.i('unread')),
                     ]),
                   ),
+                  const _HomeAds(),
+                  if (me.sOrNull('liveOrderId') != null) Padding(padding: const EdgeInsets.fromLTRB(16, 10, 16, 0), child: LiveOrderCard(id: me.s('liveOrderId'))),
                   if (me.m('request') != null)
                     _Waiting(req: me.m('request')!)
                   else if (plan != null)
@@ -249,7 +253,6 @@ class _PlanHome extends StatelessWidget {
     final today = todayIst();
     final next = week.firstWhere((d) => d.s('date').compareTo(today) > 0 && d.i('bottles') > 0, orElse: () => {});
     final todayDel = me.m('today');
-    final mode = plan.s('mode');
     final queued = me.m('queued') != null;
     final end = plan.sOrNull('projectedEnd');
     final endSoon = end != null && parseYmd(end).difference(parseYmd(today)).inDays <= 3;
@@ -268,7 +271,7 @@ class _PlanHome extends StatelessWidget {
               Tr('Plan runs till ${dayMonth(plan.s('validTill'))}.', style: Tx.bodyMuted),
               Tr(_nextPlanLine(me, plan), style: Tx.bodyMuted),
               const SizedBox(height: 10),
-              Tag(mode == 'benefits' ? 'JalLink Benefits' : 'Direct Delivery', tone: mode == 'benefits' ? Tone.marigold : Tone.teal),
+              Tag('Free bottles: ${me.i('freeBottles')}', icon: Icons.card_giftcard_rounded, tone: me.i('freeBottles') > 0 ? Tone.leaf : Tone.teal),
             ]),
           ),
         ]),
@@ -303,7 +306,7 @@ class _PlanHome extends StatelessWidget {
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
         child: Row(children: [
-          Expanded(child: Btn('Bulk order', kind: BtnKind.ghost, icon: Icons.shopping_cart_outlined, height: 50, onTap: () async => push(context, BulkOrder(plan: plan)))),
+          Expanded(child: Btn('Order now', kind: BtnKind.ghost, icon: Icons.bolt_rounded, height: 50, onTap: () async => push(context, const LiveOrder()))),
           const SizedBox(width: 10),
           Expanded(child: Btn(firstName(partner.s('owner')).isEmpty ? 'Call' : firstName(partner.s('owner')), kind: BtnKind.ghost, icon: Icons.call_rounded, height: 50, onTap: () => callPhone(partner.s('phone')))),
         ]),
@@ -312,16 +315,11 @@ class _PlanHome extends StatelessWidget {
   }
 }
 
-/// "Next plan about ₹582 with your credit." Same formula as the server's bill.
+/// "Next plan ₹744 (₹719 with your free bottle)." From the server's bill.
 String _nextPlanLine(Json me, Json plan) {
-  final cfg = me.m('config') ?? {};
-  final base = plan.i('bottles') * plan.i('price');
-  final benefits = plan.s('mode') == 'benefits';
-  final extra = benefits ? (base * cfg.i('benefitsPct', 15) / 100).round() : 0;
-  final credit = benefits ? me.i('credit') : 0;
-  final used = credit > base + extra ? base + extra : credit;
-  final amount = base + extra + cfg.i('fee', 1000) - used;
-  return used > 0 ? 'Next plan about ${rupee(amount)} with your credit.' : 'Next plan about ${rupee(amount)}.';
+  final n = plan.m('nextPlan'), f = plan.m('nextPlanWithFree');
+  if (n == null) return '';
+  return f != null && f.i('amount') < n.i('amount') ? 'Next plan ${rupee(n.i('amount'))}, or ${rupee(f.i('amount'))} with free bottles.' : 'Next plan ${rupee(n.i('amount'))}.';
 }
 
 Json renewOffer(Json plan) {
@@ -716,5 +714,101 @@ class NotificationsPage extends StatelessWidget {
             ],
           );
         },
+      );
+}
+
+// ------------------------------------------------------------ ads
+
+class _HomeAds extends StatelessWidget {
+  const _HomeAds();
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Json>(
+        future: _ads ??= api.get('/banners?place=home_ad'),
+        builder: (context, s) {
+          final items = s.data?.l('items') ?? const <Json>[];
+          if (items.isEmpty) return const SizedBox.shrink();
+          return Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 0), child: AdCarousel(items: items));
+        },
+      );
+}
+
+Future<Json>? _ads;
+
+/// Banners that change every 4 seconds. Home ads carry an "Ad" label (Play policy: ads are marked).
+class AdCarousel extends StatefulWidget {
+  const AdCarousel({super.key, required this.items, this.ad = true});
+  final List<Json> items;
+  final bool ad;
+  @override
+  State<AdCarousel> createState() => _AdCarouselState();
+}
+
+class _AdCarouselState extends State<AdCarousel> {
+  final _pc = PageController();
+  Timer? _t;
+  int _i = 0;
+  @override
+  void initState() {
+    super.initState();
+    if (widget.items.length > 1) {
+      _t = Timer.periodic(const Duration(seconds: 4), (_) {
+        if (!_pc.hasClients) return;
+        _i = (_i + 1) % widget.items.length;
+        _pc.animateToPage(_i, duration: const Duration(milliseconds: 400), curve: Curves.easeOut);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _t?.cancel();
+    _pc.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        height: 132,
+        child: Stack(children: [
+          PageView(
+            controller: _pc,
+            onPageChanged: (i) => setState(() => _i = i),
+            children: [
+              for (final b in widget.items)
+                GestureDetector(
+                  onTap: b.sOrNull('link') == null
+                      ? null
+                      : () {
+                          api.post('/banners/${b.s('id')}/click').ignore();
+                          openWeb(b.s('link'));
+                        },
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(18),
+                    child: Stack(fit: StackFit.expand, children: [
+                      if (b.sOrNull('image') != null) NetPic(b.s('image'), height: 132, radius: 0) else Container(color: C.navy),
+                      Container(decoration: const BoxDecoration(gradient: LinearGradient(begin: Alignment.bottomCenter, end: Alignment.topCenter, colors: [Color(0xCC001A40), Color(0x00001A40)]))),
+                      Positioned(
+                        left: 14,
+                        right: 14,
+                        bottom: 12,
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Tr(b.s('title'), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700)),
+                          if (b.sOrNull('subtitle') != null) Tr(b.s('subtitle'), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 13.5)),
+                        ]),
+                      ),
+                    ]),
+                  ),
+                ),
+            ],
+          ),
+          if (widget.ad)
+            Positioned(top: 8, left: 8, child: Container(padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2), decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(6)), child: const Tr('Ad', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: C.ink)))),
+          if (widget.items.length > 1)
+            Positioned(
+              right: 12,
+              bottom: 10,
+              child: Row(children: [for (var i = 0; i < widget.items.length; i++) Container(width: 7, height: 7, margin: const EdgeInsets.only(left: 4), decoration: BoxDecoration(shape: BoxShape.circle, color: i == _i ? Colors.white : Colors.white38))]),
+            ),
+        ]),
       );
 }

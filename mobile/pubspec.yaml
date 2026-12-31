@@ -16,6 +16,8 @@ dependencies:
   geolocator: ^14.0.2
   # Call, WhatsApp, directions and the policy pages
   url_launcher: ^6.3.2
+  # Photos for partner documents and Business Contact listings (Android photo picker, no storage permission)
+  image_picker: ^1.1.2
 
 dev_dependencies:
   flutter_test:

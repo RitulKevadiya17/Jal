@@ -7,9 +7,11 @@ import '../../core/ui.dart';
 import '../../data/api.dart';
 import '../../data/json.dart';
 import '../../data/session.dart';
-import '../customer/account.dart' show MyManager, DeleteAccount, Help;
+import '../customer/account.dart' show MyManager, DeleteAccount, ChangePhone;
+import '../common/help.dart';
+import 'records.dart';
 import '../start/start.dart';
-import 'money.dart' show BankForm;
+import 'money.dart' show BankForm, Referrals;
 import 'setup.dart';
 import '../../core/i18n.dart';
 
@@ -38,6 +40,7 @@ class PartnerAccountTab extends StatelessWidget {
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Tr(u.s('name'), style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
                       Tr('${biz.s('name')} · ${owner ? tr('Owner') : tr('Team')} · ${biz.s('code')}', style: Tx.small),
+                      if (p.l('areas').isNotEmpty) Tr(p.l('areas').map((a) => a.sOrNull('name') ?? a.sOrNull('areaName') ?? a.s('pincode')).join(', '), maxLines: 1, overflow: TextOverflow.ellipsis, style: Tx.small),
                       const SizedBox(height: 6),
                       switch (biz.s('status')) {
                         'approved' => const Tag('Approved', tone: Tone.leaf, icon: Icons.check_rounded),
@@ -69,13 +72,17 @@ class PartnerAccountTab extends StatelessWidget {
                   },
                 ),
                 const SizedBox(height: 6),
+                RowTile(icon: Icons.folder_shared_outlined, title: 'Documents', sub: '7 documents JalLink checks', onTap: () => push(context, const DocumentsPage())),
+                RowTile(icon: Icons.local_shipping_outlined, title: 'Vehicle', sub: switch (p.s('vehicle')) { 'tempo' => 'Tempo', 'two_wheeler' => 'Two-wheeler', 'other' => 'Other', _ => 'Not set' }, onTap: () => _vehicle(context)),
+                RowTile(icon: Icons.history_edu_outlined, title: 'Records', sub: 'Notices, leave, statements, agreement', onTap: () => push(context, const RecordsPage())),
+                RowTile(icon: Icons.group_add_outlined, title: 'Invite a partner', sub: '₹2,500 for each tempo partner who does well', onTap: () => push(context, const Referrals())),
                 RowTile(icon: Icons.groups_2_outlined, title: 'My customers', onTap: () => push(context, const Customers())),
                 RowTile(icon: Icons.badge_outlined, title: 'My team', sub: plural(p.m('team')?.i('n') ?? 1, 'person', 'people'), onTap: () => push(context, const Team())),
                 RowTile(icon: Icons.map_outlined, title: 'Areas, prices and times', sub: plural(p.l('areas').length, 'area'), onTap: () => push(context, const Areas())),
                 RowTile(
                   icon: Icons.account_balance_outlined,
                   title: 'Bank and payouts',
-                  sub: biz.m('bank') != null ? '${biz.m('bank')!.s('holder')} · ••${biz.m('bank')!.s('last4')}' : 'Asked at your first withdrawal, or add it now',
+                  sub: biz.m('bank') != null ? '${biz.m('bank')!.s('holder')} · ••${biz.m('bank')!.s('last4')} · change with OTP' : 'Asked at your first withdrawal, or add it now',
                   onTap: () => push(context, BankForm(onSaved: (_) {
                     session.refresh();
                     Navigator.of(context).pop();
@@ -83,8 +90,9 @@ class PartnerAccountTab extends StatelessWidget {
                 ),
               ],
               RowTile(icon: Icons.support_agent_rounded, title: 'My JalLink manager', sub: p.m('manager')?.s('name') ?? 'Not linked', onTap: () => push(context, const MyManager())),
-              RowTile(icon: Icons.translate_rounded, title: 'Language', sub: isGu ? 'ગુજરાતી' : 'English', onTap: () => chooseLanguage(context)),
-              RowTile(icon: Icons.help_outline_rounded, title: 'Help', onTap: () => push(context, Help(cfg: cfg))),
+              RowTile(icon: Icons.phone_iphone_rounded, title: 'Mobile number', sub: '+91 ${showPhone(u.s('phone'))}', onTap: () => push(context, const ChangePhone())),
+              RowTile(icon: Icons.translate_rounded, title: 'Language', sub: switch (lang.value) { 'gu' => 'ગુજરાતી', 'hi' => 'हिन्दी', _ => 'English' }, onTap: () => chooseLanguage(context)),
+              RowTile(icon: Icons.help_outline_rounded, title: 'Help', sub: 'Call, WhatsApp or write to JalLink', onTap: () => push(context, HelpCenter(cfg: cfg))),
               RowTile(icon: Icons.policy_outlined, title: 'Partner rules and privacy', onTap: () => openWeb('$siteUrl/partner-rules')),
               RowTile(
                 icon: Icons.logout_rounded,
@@ -100,6 +108,17 @@ class PartnerAccountTab extends StatelessWidget {
           );
         },
       );
+}
+
+Future<void> _vehicle(BuildContext context) async {
+  final v = await sheet<String>(context, (ctx) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Tr('Your delivery vehicle', style: Tx.d(24)),
+        const SizedBox(height: 8),
+        RowTile(icon: Icons.local_shipping_outlined, title: 'Tempo', onTap: () => Navigator.pop(ctx, 'tempo')),
+        RowTile(icon: Icons.two_wheeler_rounded, title: 'Two-wheeler', onTap: () => Navigator.pop(ctx, 'two_wheeler')),
+        RowTile(icon: Icons.more_horiz_rounded, title: 'Other', divider: false, onTap: () => Navigator.pop(ctx, 'other')),
+      ]));
+  if (v != null && await run(() => api.put('/partner/vehicle', {'vehicle': v}), done: 'Saved.') != null) await session.refresh();
 }
 
 class PartnerProfile extends StatefulWidget {

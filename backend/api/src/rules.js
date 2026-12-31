@@ -35,13 +35,15 @@ function bottlesFor(plan, date, changes, pauses) {
   return isScheduleDay(plan, date) ? plan.per_delivery : 0;
 }
 
-// The bill for a plan or bulk order. Credit never pays the fee; credit above the bill stays for later.
-function bill({ bottles, price, mode, fee, extraPct, credit }) {
+// The bill for a plan, a renewal or a bulk order (31 Dec 2026 rules). N bottles at the partner's price P;
+// F free bottles each count as `freeValue` (₹25): water = N×P − F×₹25, never below ₹0. The platform fee
+// (₹100, GST included) is always added in full; free bottles never reduce it.
+function bill({ bottles, price, fee, free = 0, freeValue = 2500 }) {
   const base = bottles * price;
-  const extra = mode === 'benefits' ? Math.round(base * extraPct / 100) : 0;
-  const creditUsed = mode === 'benefits' ? Math.min(Math.max(0, credit || 0), base + extra) : 0;
-  const amount = base + extra + fee - creditUsed;
-  return { base, extra, fee, creditUsed, amount };
+  const f = Math.max(0, Math.min(free || 0, bottles));
+  const water = Math.max(0, base - f * freeValue);
+  return { base, free: f, freeValue: f * freeValue, water, extra: 0, fee, creditUsed: 0, amount: water + fee,
+    gst: Math.round(fee - fee / 1.18) };
 }
 
 // Partner price for a customer: upper-floor price from `upperFrom` when there is no lift.

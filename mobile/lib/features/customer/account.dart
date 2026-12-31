@@ -10,6 +10,8 @@ import '../../data/session.dart';
 import '../start/start.dart';
 import 'onboarding.dart';
 import 'plan_tab.dart';
+import 'business.dart' show MyListings;
+import '../common/help.dart';
 import '../../core/i18n.dart';
 
 class AccountTab extends StatelessWidget {
@@ -37,11 +39,11 @@ class AccountTab extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               RowTile(icon: Icons.home_outlined, title: 'My address', sub: addressLine(me.m('address')), onTap: () => push(context, const MyAddress())),
-              RowTile(icon: Icons.support_agent_rounded, title: 'My JalLink manager', sub: me.m('manager')?.s('name') ?? 'Not linked', onTap: () => push(context, const MyManager())),
-              RowTile(icon: Icons.history_rounded, title: 'Deliveries and payments', onTap: () => push(context, const History())),
+              RowTile(icon: Icons.support_agent_rounded, title: 'My JalLink manager', sub: me.m('manager')?.s('name') ?? 'Will be assigned soon', onTap: () => push(context, const MyManager())),
+              RowTile(icon: Icons.storefront_outlined, title: 'My business listing', sub: 'List your shop free in Business Contact', onTap: () => push(context, const MyListings())),
               RowTile(icon: Icons.notifications_none_rounded, title: 'Notifications', onTap: () => push(context, const NotifySettings())),
-              RowTile(icon: Icons.translate_rounded, title: 'Language', sub: isGu ? 'ગુજરાતી' : 'English', onTap: () => chooseLanguage(context)),
-              RowTile(icon: Icons.help_outline_rounded, title: 'Help', sub: 'Call, WhatsApp or write to JalLink', onTap: () => push(context, Help(cfg: cfg))),
+              RowTile(icon: Icons.translate_rounded, title: 'Language', sub: switch (lang.value) { 'gu' => 'ગુજરાતી', 'hi' => 'हिन्दी', _ => 'English' }, onTap: () => chooseLanguage(context)),
+              RowTile(icon: Icons.help_outline_rounded, title: 'Help', sub: 'Call, WhatsApp or write to JalLink', onTap: () => push(context, HelpCenter(cfg: cfg, faq: customerFaq(cfg)))),
               RowTile(icon: Icons.policy_outlined, title: 'Privacy policy and terms', onTap: () => openWeb('$siteUrl/privacy')),
               RowTile(
                 icon: Icons.logout_rounded,
@@ -75,7 +77,7 @@ class _EditProfileState extends State<EditProfile> {
         children: [
           Field(label: 'Name', controller: name, required: true, caps: TextCapitalization.words),
           Field(label: 'Email', controller: email, keyboard: TextInputType.emailAddress, help: 'Optional. For receipts.'),
-          P('Mobile number: +91 ${showPhone(u.s('phone'))}. To change it, write to JalLink.'),
+          RowTile(icon: Icons.phone_iphone_rounded, title: 'Mobile number', sub: '+91 ${showPhone(u.s('phone'))}', trailing: const Tr('Change', style: TextStyle(color: C.teal, fontWeight: FontWeight.w600)), divider: false, onTap: () => push(context, const ChangePhone())),
         ],
         bottom: Btn('Save', onTap: () async {
           if (await run(() => api.put('/me/profile', {'name': name.text.trim(), 'email': email.text.trim()}), done: 'Saved.') == null) return;
@@ -106,11 +108,8 @@ class MyAddress extends StatelessWidget {
           ]),
         ),
         Btn(busy ? 'Edit flat, landmark or floor' : 'Edit address details', kind: BtnKind.ghost, height: 50, onTap: () async => push(context, const AddressDetails(editing: true))),
-        if (busy) ...[
-          const Note('You have a plan running, so the map position can’t be moved here. Moving home? JalLink moves your plan to a partner who delivers to your new address.'),
-          Btn('Tell JalLink I’m moving', kind: BtnKind.ghost, height: 50, onTap: () async => push(context, const SupportForm(kind: 'move_address'))),
-        ] else
-          Btn('Move the pin on the map', kind: BtnKind.ghost, height: 50, onTap: () async => push(context, const SetHome(editing: true))),
+        if (busy) const Note('Moving home? Set the new address on the map. The partner who delivers there takes over your plan from tomorrow, at the same price. Your bottles left carry over.'),
+        Btn(busy ? 'I’m moving: set new address' : 'Move the pin on the map', kind: BtnKind.ghost, height: 50, onTap: () async => push(context, const SetHome(editing: true))),
       ],
     );
   }
@@ -178,7 +177,7 @@ class NotifySettings extends StatefulWidget {
 
 class _NotifySettingsState extends State<NotifySettings> {
   late Map<String, bool> n = {
-    for (final k in ['reminder', 'plan', 'levels', 'news']) k: (session.me?.m('notify') ?? const {})[k] != false,
+    for (final k in ['reminder', 'plan', 'news']) k: (session.me?.m('notify') ?? const {})[k] != false,
   };
   Future<void> _set(String k, bool v) async {
     setState(() => n[k] = v);
@@ -195,9 +194,8 @@ class _NotifySettingsState extends State<NotifySettings> {
         children: [
           const Note('Delivery messages are always on: they are your proof of each delivery.'),
           SwitchRow(title: 'Evening reminder', sub: 'Around 7 PM: what comes tomorrow, so you can change it before the cut-off.', value: n['reminder']!, onChanged: (v) => _set('reminder', v)),
-          SwitchRow(title: 'Plan messages', sub: 'Renewal reminders and plan updates.', value: n['plan']!, onChanged: (v) => _set('plan', v)),
-          SwitchRow(title: 'Levels', sub: 'Level requests and credit.', value: n['levels']!, onChanged: (v) => _set('levels', v)),
-          SwitchRow(title: 'News from JalLink', value: n['news']!, onChanged: (v) => _set('news', v)),
+          SwitchRow(title: 'Plan and wallet', sub: 'Renewal, Autopay notices, free bottles.', value: n['plan']!, onChanged: (v) => _set('plan', v)),
+          SwitchRow(title: 'Offers and news', value: n['news']!, onChanged: (v) => _set('news', v)),
         ],
       );
 }
@@ -294,9 +292,10 @@ class _HistoryState extends State<History> {
                             for (final x in list)
                               _HistRow(
                                 title: '${rupee(x.i('amount'))} · ${x['plan_bottles'] != null ? tr('${x.i('plan_bottles')}-bottle plan') : tr('${x.i('bulk_bottles')}-bottle bulk order')}',
-                                sub: '${when(x.time('created_at'))}${x.i('credit_used') > 0 ? tr(' · ${rupee(x.i('credit_used'))} credit used') : ''}',
+                                sub: '${when(x.time('created_at'))}${x.i('free_used') > 0 ? tr(' · ${plural(x.i('free_used'), 'free bottle')} used') : ''}',
+                                onTap: x.s('status') == 'captured' ? () => openBill(x.s('id')) : null,
                                 tag: switch (x.s('status')) {
-                                  'captured' => const Tag('Paid', tone: Tone.leaf),
+                                  'captured' => const Tag('Bill', tone: Tone.leaf, icon: Icons.receipt_long_outlined),
                                   'held' => const Tag('Held', tone: Tone.marigold),
                                   'released' => const Tag('Not charged'),
                                   _ => Tag(x.s('status')),
@@ -312,19 +311,25 @@ class _HistoryState extends State<History> {
       );
 }
 
+Future<void> openBill(String paymentId) async {
+  final r = await run(() => api.get('/payments/$paymentId/bill'));
+  if (r != null) await openWeb(api.url(r.s('url')));
+}
+
 class _HistRow extends StatelessWidget {
-  const _HistRow({required this.title, required this.sub, required this.tag});
+  const _HistRow({required this.title, required this.sub, required this.tag, this.onTap});
   final String title, sub;
   final Widget tag;
+  final VoidCallback? onTap;
   @override
-  Widget build(BuildContext context) => Container(
+  Widget build(BuildContext context) => InkWell(onTap: onTap, child: Container(
         padding: const EdgeInsets.symmetric(vertical: 13),
         decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: C.line))),
         child: Row(children: [
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Tr(title, style: Tx.strong), Tr(sub, style: Tx.small)])),
           tag,
         ]),
-      );
+      ));
 }
 
 class DeleteAccount extends StatefulWidget {
@@ -334,23 +339,67 @@ class DeleteAccount extends StatefulWidget {
 }
 
 class _DeleteAccountState extends State<DeleteAccount> {
-  final word = TextEditingController();
+  bool agree = false, sent = false;
+  final code = TextEditingController();
   @override
   Widget build(BuildContext context) => Screen(
         title: 'Delete my account',
         children: [
           const P('This deletes your JalLink account:', color: C.ink, size: 15.5),
-          const P('• Any running plan ends now. Bottles left are lost; plans are not refunded.\n• Your levels and credit end.\n• Your name, address and email are removed. Payment records are kept as the law requires.', size: 15),
+          const P('• Any running plan ends now. Bottles left are lost; plans are not refunded.\n• Your free bottles and business listings are removed.\n• Your name, address and email are removed. Payment records are kept as the law requires.', size: 15),
           const Note('Want a break instead? You can pause deliveries or stop after this plan.', tone: Tone.teal),
-          Field(label: 'Type DELETE to confirm', controller: word, caps: TextCapitalization.characters, onChanged: (_) => setState(() {})),
+          CheckRow(value: agree, onChanged: (v) => setState(() => agree = v), child: const Tr('I understand. Delete my account.', style: Tx.body)),
+          if (sent) Field(label: 'Code from SMS', controller: code, keyboard: TextInputType.number, maxLength: 4, autofocus: true),
         ],
-        bottom: Btn('Delete my account', kind: BtnKind.danger, onTap: word.text.trim().toUpperCase() == 'DELETE'
-            ? () async {
-                if (await run(() => api.post('/me/delete', {'confirm': 'DELETE'})) == null) return;
+        bottom: Btn(sent ? 'Delete my account' : 'Send code by SMS', kind: BtnKind.danger, onTap: !agree
+            ? null
+            : () async {
+                if (!sent) {
+                  if (await run(() => api.post('/me/delete/otp')) != null) setState(() => sent = true);
+                  return;
+                }
+                if (await run(() => api.post('/me/delete', {'code': code.text.trim()})) == null) return;
                 await session.signOut();
                 toast('Your account was deleted.');
                 goRoot(const Login());
-              }
-            : null),
+              }),
       );
 }
+
+/// New mobile number: a code goes to the new number; the old one works until it is confirmed.
+class ChangePhone extends StatefulWidget {
+  const ChangePhone({super.key});
+  @override
+  State<ChangePhone> createState() => _ChangePhoneState();
+}
+
+class _ChangePhoneState extends State<ChangePhone> {
+  final phone = TextEditingController(), code = TextEditingController();
+  bool sent = false;
+  @override
+  Widget build(BuildContext context) => Screen(
+        title: 'Change mobile number',
+        sub: 'We send a code to the new number.',
+        children: [
+          PhoneField(controller: phone, label: 'New mobile number', autofocus: true),
+          if (sent) Field(label: 'Code from SMS', controller: code, keyboard: TextInputType.number, maxLength: 4),
+        ],
+        bottom: Btn(sent ? 'Confirm new number' : 'Send code', onTap: () async {
+          if (!sent) {
+            if (await run(() => api.post('/me/phone/otp', {'phone': phone.text.trim()})) != null) setState(() => sent = true);
+            return;
+          }
+          if (await run(() => api.post('/me/phone/verify', {'phone': phone.text.trim(), 'code': code.text.trim()}), done: 'Your number is changed.') == null) return;
+          await session.refresh();
+          if (context.mounted) Navigator.pop(context);
+        }),
+      );
+}
+
+List<(String, String)> customerFaq(Json cfg) => [
+      ('Change or skip a day', 'Tap the day on Home before ${hourText(cfg.i('cutoffHour', 20))} the evening before. Skipped bottles stay in your plan.'),
+      ('Going away', 'Pause from Home or Wallet. Your plan gets the days back, up to ${cfg.i('pauseDays', 15)} days a plan.'),
+      ('Bottle didn’t come', 'Tap “Not received?” on Home within ${cfg.i('reportHours', 3)} hours of the delivery message. The partner brings it the same day, or the bottle goes back to your plan.'),
+      ('Free bottles', 'Invite friends with your code. Each time a friend renews, you get 1 free bottle worth ${rupee(cfg.i('freeValue', 2500))}, used at your next renewal or live order.'),
+      ('Refunds', 'Plans are not refunded. You can pause, skip days or stop after the plan.'),
+    ];

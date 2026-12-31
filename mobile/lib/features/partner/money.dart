@@ -62,6 +62,11 @@ class StageTab extends StatelessWidget {
                   Tr(next == null ? 'You reached the top stage. Thank you!' : '${count(d.i('toNext'))} more to ${next.s('name')}.', style: Tx.bodyMuted),
                 ]),
               ),
+              if (d.l('events').isNotEmpty) ...[
+                const Label('Your rewards'),
+                for (final e in d.l('events')) _Reward(e: e, onChanged: reload),
+              ],
+              Note('From Gold, a platform charge of ${rupee(session.pme?.m('config')?.i('platformCharge', 3000) ?? 3000)} is taken from your wallet for each day you deliver.'),
               Btn('Refer a partner', kind: BtnKind.ghost, icon: Icons.group_add_outlined, height: 50, onTap: () async => push(context, const Referrals())),
             ],
           );
@@ -74,7 +79,7 @@ class StageTab extends StatelessWidget {
     await showDialog<void>(
       context: context,
       builder: (ctx) => Dialog(
-        backgroundColor: C.ink,
+        backgroundColor: C.navy,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -96,6 +101,38 @@ class StageTab extends StatelessWidget {
       ),
     );
     await reload();
+  }
+}
+
+class _Reward extends StatelessWidget {
+  const _Reward({required this.e, required this.onChanged});
+  final Json e;
+  final Future<void> Function() onChanged;
+  @override
+  Widget build(BuildContext context) {
+    final st = e.s('status');
+    final money = e.i('reward') > 0;
+    return Box(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(child: Tr('${_cap(e.s('stage'))}: ${money ? rupee(e.i('reward')) : tr('mediclaim or school fees')}', style: Tx.strong)),
+          Tag(switch (st) { 'to_approve' => 'JalLink is checking', 'to_pay' => 'Approved', 'paid' => 'In your wallet', 'to_arrange' => 'Being arranged', 'arranged' => 'Arranged', _ => st },
+              tone: st == 'paid' || st == 'arranged' ? Tone.leaf : Tone.marigold),
+        ]),
+        if (!money && (st == 'to_approve' || st == 'to_arrange')) ...[
+          const SizedBox(height: 8),
+          const Tr('Choose one (up to ₹12,000):', style: Tx.small),
+          const SizedBox(height: 6),
+          Pills<String>(
+            options: const [('mediclaim', 'Family mediclaim'), ('school', 'Children’s school fees')],
+            selected: {if (e.sOrNull('choice') != null) e.s('choice')},
+            onTap: (v) async {
+              if (await run(() => api.post('/partner/stage/${e.s('id')}/choice', {'choice': v}), done: 'Saved. JalLink will call you.') != null) await onChanged();
+            },
+          ),
+        ],
+      ]),
+    );
   }
 }
 
@@ -156,6 +193,8 @@ Widget _refTag(Json r, Json rule) {
       return const Tag('Bonus coming', tone: Tone.marigold);
     case 'failed':
       return const Tag('Didn’t qualify', tone: Tone.red);
+    case 'not_tempo':
+      return const Tag('Not a tempo', tone: Tone.red);
   }
   if (!r.b('approved')) return const Tag('Waiting');
   final need = rule.i('days', 15) - r.i('goodDays');
@@ -184,7 +223,7 @@ class Referrals extends StatelessWidget {
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   const Tr('How it works', style: Tx.title),
                   const SizedBox(height: 6),
-                  P('1. They sign up in JalLink with “I deliver water” and enter your number, +91 ${showPhone(my)}, as who referred them.\n2. The bonus comes when they deliver ${rule.i('min_bottles', 20)}+ bottles a day on ${rule.i('days', 15)} days within their first ${rule.i('within', 60)} days.\n3. It goes to your business owner’s wallet, even if a team member referred them.'),
+                  P('1. They sign up in JalLink with “I deliver water” and enter your number, +91 ${showPhone(my)}, as who referred them.\n2. They must deliver with a tempo; JalLink checks the vehicle RC.\n3. The bonus comes after ${rule.i('days', 15)} working days within their first ${rule.i('within', 90)} days. No limit on how many you refer.\n4. It goes to your business owner’s wallet, even if a team member referred them.'),
                 ]),
               ),
               Row(children: [
@@ -213,7 +252,7 @@ class Referrals extends StatelessWidget {
                         Tr(
                           !r.b('approved')
                               ? 'Waiting for JalLink approval · referred by ${r.s('by')}'
-                              : '${r.i('goodDays')} of ${rule.i('days', 15)} good days${r.iOrNull('daysLeft') != null && r.s('status') == 'tracking' ? tr(' · ${r.i('daysLeft')} days left') : ''}',
+                              : '${r.s('name')}: ${r.i('goodDays')} of ${rule.i('days', 15)} working days${r.iOrNull('daysLeft') != null && r.s('status') == 'tracking' ? tr(' · ${r.i('daysLeft')} days left') : ''}',
                           style: Tx.small,
                         ),
                       ]),
@@ -229,59 +268,163 @@ class Referrals extends StatelessWidget {
 
 // ============================================================ wallet
 
-class WalletTab extends StatelessWidget {
+class WalletTab extends StatefulWidget {
   const WalletTab({super.key});
   @override
+  State<WalletTab> createState() => _WalletTabState();
+}
+
+class _WalletTabState extends State<WalletTab> {
+  String period = 'today';
+  final _key = GlobalKey<LoaderState>();
+  @override
   Widget build(BuildContext context) => Loader(
-        load: () => api.get('/partner/wallet'),
-        builder: (context, w, reload) => Screen(
-          title: 'Wallet',
-          back: false,
-          onRefresh: reload,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(24)),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Tr('You can withdraw', style: TextStyle(color: C.inkSoft, fontSize: 14)),
-                Tr(rupee(w.i('available')), style: Tx.d(40, color: Colors.white)),
-                const SizedBox(height: 4),
-                Tr('${rupee(w.i('checking'))} in the 3-hour check${w.i('held') > 0 ? tr(' · ${rupee(w.i('held'))} on hold for reports') : ''}', style: const TextStyle(color: Color(0xFFCFE3E0), fontSize: 14)),
-                const SizedBox(height: 14),
-                Btn('Withdraw', kind: BtnKind.marigold, height: 50, onTap: () async {
-                  await push(context, Withdraw(wallet: w));
-                  await reload();
-                }),
-              ]),
-            ),
-            const Note('Each delivery is paid to you 3 hours after you mark it, once the customer’s time to report has passed.'),
-            RowTile(
-              icon: Icons.account_balance_outlined,
-              title: 'Bank account',
-              sub: w.m('bank') != null ? '${w.m('bank')!.s('holder')} · ••${w.m('bank')!.s('last4')}' : 'Asked at your first withdrawal',
-              onTap: () async {
-                await push(context, BankForm(onSaved: (_) => Navigator.of(context).pop()));
-                await reload();
-              },
-            ),
-            const Label('Daily earnings'),
-            if (w.l('days').isEmpty) const P('Nothing yet. Earnings show here after your first delivery.'),
-            for (final d in w.l('days'))
-              RowTile(icon: Icons.calendar_today_outlined, title: relDay(d.s('date')), sub: plural(d.i('bottles'), 'bottle'), trailing: Tr(rupee(d.i('amount')), style: Tx.d(18)), onTap: () => push(context, DailyEarnings(date: d.s('date')))),
-            if (w.l('bonuses').isNotEmpty) ...[
-              const Label('Bonuses'),
-              for (final b in w.l('bonuses')) KV(b.s('kind') == 'stage_bonus' ? 'Stage bonus · ${when(b.time('created_at'))}' : 'Referral bonus · ${when(b.time('created_at'))}', rupee(b.i('amount')), color: C.leafText),
-            ],
-            if (w.l('withdrawals').isNotEmpty) ...[
+        key: _key,
+        load: () async {
+          final s = await api.get('/partner/wallet/summary?period=$period');
+          final w = await api.get('/partner/wallet');
+          return {...s, 'wallet': w};
+        },
+        builder: (context, d, reload) {
+          final w = d.m('wallet') ?? {};
+          final t = d.m('tiles') ?? {};
+          final ded = d.m('deductions') ?? {};
+          return Screen(
+            title: 'Wallet',
+            back: false,
+            onRefresh: reload,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(color: C.navy, borderRadius: BorderRadius.circular(24)),
+                child: Row(children: [
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      const Tr('Balance', style: TextStyle(color: C.inkSoft, fontSize: 14)),
+                      Tr(rupee(w.i('available')), style: Tx.d(36, color: Colors.white)),
+                    ]),
+                  ),
+                  Btn('Withdraw', height: 48, expand: false, onTap: () async {
+                    await push(context, Withdraw(wallet: w));
+                    await reload();
+                  }),
+                ]),
+              ),
+              Seg<String>(
+                options: const [('today', 'Today'), ('week', 'Week'), ('month', 'Month'), ('all', 'All')],
+                value: period,
+                onChanged: (v) {
+                  setState(() => period = v);
+                  _key.currentState?.reload();
+                },
+              ),
+              GridView.count(
+                crossAxisCount: 2,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: 10,
+                crossAxisSpacing: 10,
+                childAspectRatio: 2.2,
+                children: [
+                  _MTile(rupee(t.i('estimated')), 'Estimated', Icons.schedule_rounded),
+                  _MTile(rupee(t.i('credited')), 'Credited', Icons.check_circle_outline_rounded),
+                  _MTile(rupee(t.i('pending')), 'Pending', Icons.hourglass_bottom_rounded),
+                  _MTile('${t.i('bottles')}', 'Bottles delivered', Icons.water_drop_outlined),
+                ],
+              ),
+              Box(
+                child: Column(children: [
+                  KV('Credited', rupee(t.i('credited'))),
+                  if (d.i('bonus') > 0) KV('Bonuses', rupee(d.i('bonus')), color: C.leafText),
+                  KV('Platform charge', '−${rupee(ded.i('platform'))}', color: C.redText),
+                  if (ded.i('penalty') > 0) KV('Penalties', '−${rupee(ded.i('penalty'))}', color: C.redText),
+                  KV('Net', rupee(d.i('net')), big: true),
+                ]),
+              ),
+              const Note('Each delivery is credited 3 hours after you confirm it, once the customer’s time to report has passed.'),
+              const Label('Day by day · tap for details'),
+              if (d.l('days').isEmpty) const P('Nothing in this period yet.'),
+              for (final x in d.l('days'))
+                RowTile(
+                  icon: Icons.calendar_today_outlined,
+                  title: relDay(x.s('date')),
+                  sub: '${plural(x.i('bottles'), 'bottle')}${x.i('charge') > 0 ? tr(' · charge ${rupee(x.i('charge'))}') : ''}',
+                  trailing: Tr(rupee(x.i('amount') - x.i('charge')), style: Tx.d(18)),
+                  onTap: () => push(context, DayDetail(date: x.s('date'))),
+                ),
               const Label('Withdrawals'),
-              for (final x in w.l('withdrawals'))
+              if (d.l('withdrawals').isEmpty) const P('No withdrawals yet.'),
+              for (final x in d.l('withdrawals'))
                 RowTile(
                   icon: Icons.account_balance_outlined,
                   title: rupee(x.i('amount')),
                   sub: '${when(x.time('requested_at'))}${x.sOrNull('utr') != null ? tr(' · Ref ${x.s('utr')}') : ''}',
-                  trailing: Tag(switch (x.s('status')) { 'sent' => 'Sent', 'failed' => 'Failed, returned', _ => 'Being sent' }, tone: switch (x.s('status')) { 'sent' => Tone.leaf, 'failed' => Tone.red, _ => Tone.marigold }),
+                  trailing: Tag(x.s('label'), tone: switch (x.s('status')) { 'sent' => Tone.leaf, 'failed' => Tone.red, _ => Tone.marigold }),
                 ),
+              RowTile(
+                icon: Icons.account_balance_outlined,
+                title: 'Bank account',
+                sub: d.m('bankChange') != null
+                    ? 'Change to ••${d.m('bankChange')!.s('last4')} waiting for JalLink'
+                    : (d.m('bank') != null ? '${d.m('bank')!.s('holder')} · ••${d.m('bank')!.s('last4')}' : 'Add before your first withdrawal'),
+                divider: false,
+                onTap: () async {
+                  await push(context, BankForm(onSaved: (_) => Navigator.of(context).pop()));
+                  await reload();
+                },
+              ),
             ],
+          );
+        },
+      );
+}
+
+class _MTile extends StatelessWidget {
+  const _MTile(this.v, this.k, this.icon);
+  final String v, k;
+  final IconData icon;
+  @override
+  Widget build(BuildContext context) => Box(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: Row(children: [
+          Icon(icon, color: C.navyMid, size: 22),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Tr(v, style: Tx.d(18), maxLines: 1),
+              Tr(k, style: const TextStyle(fontSize: 12.5, color: C.muted), maxLines: 1, overflow: TextOverflow.ellipsis),
+            ]),
+          ),
+        ]),
+      );
+}
+
+/// One day: each delivery, its amount and whether it is credited.
+class DayDetail extends StatelessWidget {
+  const DayDetail({super.key, required this.date});
+  final String date;
+  @override
+  Widget build(BuildContext context) => Loader(
+        title: dayShort(date),
+        load: () => api.get('/partner/wallet/day/$date'),
+        builder: (context, d, reload) => Screen(
+          title: dayShort(date),
+          sub: '${rupee(d.i('total'))}${d.i('charge') > 0 ? tr(' · platform charge ${rupee(d.i('charge'))}') : ''}',
+          gap: 0,
+          onRefresh: reload,
+          children: [
+            for (final r in d.l('items'))
+              RowTile(
+                icon: r.b('bulk') ? Icons.bolt_rounded : Icons.water_drop_outlined,
+                title: '${r.s('customer')} · ${plural(r.i('bottles'), 'bottle')}',
+                sub: '${r.s('place')}${r.time('at') != null ? ' · ${clock(r.time('at')!)}' : ''}${r.b('extra') ? tr(' · covering') : ''}',
+                trailing: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  Tr(rupee(r.i('amount')), style: Tx.d(16)),
+                  Tr(r.s('status') != 'delivered' ? (r.s('status') == 'scheduled' ? 'Upcoming' : 'Not paid') : (r.b('credited') ? 'Credited' : 'Pending'), style: const TextStyle(fontSize: 12, color: C.muted)),
+                ]),
+              ),
+            const SizedBox(height: 12),
+            LinkBtn('Who delivered (team)', onTap: () => push(context, DailyEarnings(date: date))),
           ],
         ),
       );
@@ -384,6 +527,8 @@ class _BankFormState extends State<BankForm> {
   final ifsc = TextEditingController();
   final pan = TextEditingController();
   final errors = <String, String>{};
+  final code = TextEditingController();
+  bool sent = false;
 
   Future<void> _save() async {
     errors.clear();
@@ -394,8 +539,18 @@ class _BankFormState extends State<BankForm> {
     if (!RegExp(r'^[A-Z]{5}\d{4}[A-Z]$').hasMatch(pan.text.toUpperCase())) errors['pan'] = 'Enter a valid PAN, like ABCDE1234F';
     setState(() {});
     if (errors.isNotEmpty) return;
+    // A code by SMS to the owner's phone first.
+    if (!sent) {
+      if (await run(() => api.post('/partner/bank/otp')) != null) setState(() => sent = true);
+      return;
+    }
     try {
-      final r = await api.put('/partner/bank', {'holder': holder.text.trim(), 'account': account.text, 'ifsc': ifsc.text.toUpperCase(), 'pan': pan.text.toUpperCase()});
+      final r = await api.put('/partner/bank', {'holder': holder.text.trim(), 'account': account.text, 'ifsc': ifsc.text.toUpperCase(), 'pan': pan.text.toUpperCase(), 'code': code.text.trim()});
+      if (r.b('pending')) {
+        toast('Sent to JalLink. Withdrawals go to the new account once approved.');
+        if (mounted) Navigator.of(context).pop();
+        return;
+      }
       toast('Bank account saved.');
       widget.onSaved({'holder': holder.text.trim(), 'last4': r.s('last4'), 'ifsc': ifsc.text.toUpperCase()});
     } on ApiException catch (e) {
@@ -419,8 +574,10 @@ class _BankFormState extends State<BankForm> {
         Field(label: 'Account number again', controller: account2, required: true, keyboard: TextInputType.number, maxLength: 18, formatters: digits, error: errors['account2']),
         Field(label: 'IFSC', controller: ifsc, required: true, caps: TextCapitalization.characters, maxLength: 11, error: errors['ifsc']),
         Field(label: 'PAN', controller: pan, required: true, caps: TextCapitalization.characters, maxLength: 10, error: errors['pan'], help: 'Needed for payments to your bank. Stored encrypted.'),
+        if (session.pme?.m('partner')?.m('bank') != null) const Note('Changing the account: JalLink approves it first, for your safety.'),
+        if (sent) Field(label: 'Code from SMS', controller: code, keyboard: TextInputType.number, maxLength: 4, autofocus: true),
       ],
-      bottom: Btn('Save bank account', onTap: _save),
+      bottom: Btn(sent ? 'Save bank account' : 'Send code by SMS', onTap: _save),
     );
   }
 }

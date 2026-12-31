@@ -4,6 +4,7 @@
 const L = require('./lib');
 const R = require('./rules');
 const core = require('./core');
+const ops = require('./ops');
 let db = null, timer = null, running = false;
 const init = (pool) => { db = pool; };
 
@@ -100,8 +101,27 @@ async function daily() {
     const start = L.dstr(r.approved_at);
     const good = await db.one(`SELECT count(*)::int AS n FROM (SELECT date FROM deliveries WHERE partner_id = $1 AND status = 'delivered' AND date BETWEEN $2 AND $3 GROUP BY date HAVING SUM(bottles) >= $4) x`,
       [r.referred_partner, start, L.addDays(start, rule.within - 1), rule.min_bottles]);
-    if (good.n >= rule.days) await db.query(`UPDATE partner_referrals SET status = 'qualified' WHERE id = $1`, [r.id]);
+    // Tempo partners only, with the RC checked by JalLink.
+    const pv = await db.one(`SELECT p.vehicle, (SELECT status FROM partner_documents d WHERE d.partner_id = p.id AND d.kind = 'rc') AS rc FROM partners p WHERE p.id = $1`, [r.referred_partner]);
+    if (rule.tempo_only && pv.vehicle && pv.vehicle !== 'tempo') { await db.query(`UPDATE partner_referrals SET status = 'not_tempo' WHERE id = $1`, [r.id]); continue; }
+    if (good.n >= rule.days && (!rule.tempo_only || (pv.vehicle === 'tempo' && pv.rc === 'verified'))) await db.query(`UPDATE partner_referrals SET status = 'qualified' WHERE id = $1`, [r.id]);
     else if (L.daysBetween(start, today) >= rule.within) await db.query(`UPDATE partner_referrals SET status = 'failed' WHERE id = $1`, [r.id]);
+  }
+  // ₹30 platform charge from Gold, for yesterday's working day.
+  await db.tx((t) => ops.platformCharges(t, L.addDays(today, -1)));
+  // Suspensions end by themselves.
+  await db.query(`UPDATE partners SET suspended_until = NULL WHERE suspended_until < $1`, [today]);
+  // Autopay on: notice before the renewal (the customer still taps Pay until mandates are set up).
+  for (const p0 of await db.many(`SELECT p.* FROM plans p JOIN customers c ON c.user_id = p.customer_id WHERE c.autopay_on AND p.status = 'active' AND p.start_date < '2999-01-01'
+      AND NOT EXISTS (SELECT 1 FROM plans q WHERE q.renewal_of = p.id AND q.status IN ('active','requested'))`)) {
+    const p = core.pdates(p0);
+    const { changes, pauses } = await core.planExtras(db, p.id);
+    const f = core.project(p, changes, pauses, today, 0);
+    const end = f.length ? f[f.length - 1].date : today;
+    if (L.daysBetween(today, end) === S.autopay_notice_days) {
+      const free = await core.freeBalance(db, p.customer_id);
+      await core.notify(db, p.customer_id, 'autopay_notice', `Plan renews in ${S.autopay_notice_days} days`, `${p.bottles} bottles${free ? `, ${Math.min(free, p.bottles)} free bottles used` : ''}. Change or turn off Autopay in Wallet.`, { planId: p.id });
+    }
   }
   // Renewal reminder 3 days before the plan's bottles run out (no AutoPay: one tap to pay).
   for (const p0 of await db.many(`SELECT * FROM plans p WHERE status = 'active' AND renews AND start_date < '2999-01-01'
@@ -124,6 +144,10 @@ async function runAll(force) {
     const { hour, minute } = L.istParts();
     const S = await core.settings();
     await expireRequests(); did.push('expire');
+    await db.tx((t) => ops.liveTick(t));
+    for (const d of [L.today(), L.addDays(L.today(), 1)]) {
+      if (await db.one('SELECT 1 FROM partner_days WHERE date = $1 LIMIT 1', [d])) await db.tx((t) => ops.coverOffDays(t, d));
+    }
     if (await once('mat_today', () => core.materialize(L.today()))) did.push('materialize_today');
     if (hour >= S.change_cutoff_hour && await once('mat_tomorrow', () => core.materialize(L.addDays(L.today(), 1)))) did.push('materialize_tomorrow');
     if (hour >= 19 && hour < S.change_cutoff_hour && await once('reminders', reminders)) did.push('reminders');

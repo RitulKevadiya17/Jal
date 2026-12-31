@@ -339,17 +339,26 @@ class Bill extends StatefulWidget {
 }
 
 class _BillState extends State<Bill> {
-  late final bool locked = widget.quote.b('modeLocked');
-  late String? mode = widget.quote.sOrNull('mode');
-  bool understood = false;
-  Json get cfg => session.me?.m('config') ?? {};
+  late Json q = widget.quote;
+  late bool useFree = widget.quote.i('freeAvailable') > 0;
+  bool _busy = false;
 
-  Json? _bill(String m) => widget.quote.m('bills')?.m(m);
+  @override
+  void initState() {
+    super.initState();
+    if (useFree) _requote();
+  }
+
+  // Free bottles Yes/No: the server works out the bill each time (₹25 a bottle off the water).
+  Future<void> _requote() async {
+    setState(() => _busy = true);
+    final r = await run(() => api.post('/plans/quote', {...widget.order, 'useFree': useFree, if (widget.renew) 'renew': true}));
+    if (!mounted) return;
+    setState(() { if (r != null) q = r; _busy = false; });
+  }
 
   Future<void> _pay() async {
-    if (mode == null) return toast('Choose how you want to buy.');
-    if (!locked && !understood) return toast('Tick the box to confirm you understand this can’t be changed later.');
-    final r = await run(() => api.post('/plans', {...widget.order, 'mode': mode, if (widget.renew) 'renew': true}));
+    final r = await run(() => api.post('/plans', {...widget.order, 'useFree': useFree, if (widget.renew) 'renew': true}));
     if (r == null || !mounted) return;
     final ok = await payNow(context, r.m('payment')!);
     if (!ok || !mounted) return;
@@ -359,65 +368,39 @@ class _BillState extends State<Bill> {
     toast(widget.renew ? 'Renewed. Your next plan starts when this one ends.' : 'Request sent. The partner has an hour to accept.');
   }
 
-  Widget _modeCard(String m, String title, String lines) {
-    final b = _bill(m)!;
-    final sel = mode == m;
-    return Semantics(
-      selected: sel,
-      button: true,
-      child: Box(
-        onTap: () => setState(() => mode = m),
-        border: true,
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Icon(sel ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded, color: sel ? C.teal : C.muted),
-            const SizedBox(width: 10),
-            Expanded(child: Tr(title, style: const TextStyle(fontSize: 18.5, fontWeight: FontWeight.w700))),
-            Tr(rupee(b.i('amount')), style: Tx.d(23)),
-          ]),
-          Padding(padding: const EdgeInsets.only(left: 34, top: 4), child: Tr(lines, style: Tx.bodyMuted)),
-        ]),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    final q = widget.quote;
-    final pct = cfg.i('benefitsPct', 15), lvl = cfg.i('levelPct', 5);
-    final b = mode == null ? null : _bill(mode!);
+    final b = q.m('bill') ?? q.m('bills')?.m('direct') ?? {};
+    final free = q.i('freeAvailable');
     return Screen(
-      title: widget.renew ? 'Renew your plan' : (locked ? 'Your bill' : 'How do you want to buy?'),
+      title: widget.renew ? 'Renew your plan' : 'Your bill',
       sub: '${q.i('bottles')} bottles · ${rupee(q.i('price'))} a bottle · ${q.m('partner')?.s('name') ?? ''}',
       children: [
-        if (!locked) ...[
-          _modeCard('direct', 'Direct Delivery', 'Just water. The plan price and the JalLink fee.'),
-          _modeCard('benefits', 'JalLink Benefits', 'Pay $pct% more and share it as ${cfg.i('levelsGive', 3)} levels with people you know. Get up to ${cfg.i('levelsReceive', 10)} levels back: each gives you $lvl% of that person’s plan as credit.'),
-        ],
-        if (b != null)
+        if (free > 0)
           Box(
-            child: Column(children: [
-              KV('${q.i('bottles')} bottles × ${rupee(q.i('price'))}', rupee(b.i('base'))),
-              if (b.i('extra') > 0) KV('JalLink Benefits ($pct%)', rupee(b.i('extra'))),
-              KV('JalLink fee', rupee(b.i('fee'))),
-              if (b.i('creditUsed') > 0) KV('Your level credit', '−${rupee(b.i('creditUsed'))}', color: C.leafText),
-              KV('To pay', rupee(b.i('amount')), big: true),
-              const SizedBox(height: 6),
-              if (widget.renew) KV('Starts', 'After your current plan') else KV('Starts', relDay(q.s('start'))),
-              if (widget.renew) KV('Valid for', '${q.i('validDays')} days') else KV('Valid till', '${dayMonth(q.s('validTill'))} (${q.i('validDays')} days)'),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Tr('Use your free bottles?', style: Tx.title),
+              Tr('You have ${plural(free, 'free bottle')}. Each takes ${rupee(q.i('freeValue', 2500))} off the water.', style: Tx.small),
+              const SizedBox(height: 10),
+              Seg<bool>(options: const [(true, 'Yes, use them'), (false, 'No, keep them')], value: useFree, onChanged: (v) { useFree = v; _requote(); }),
             ]),
           ),
-        if (!locked && mode != null)
-          CheckRow(
-            value: understood,
-            onChanged: (v) => setState(() => understood = v),
-            child: Tr('I understand I choose ${mode == 'benefits' ? tr('JalLink Benefits') : tr('Direct Delivery')} once. It can’t be changed later.', style: Tx.body),
-          ),
-        if (locked && mode != null) P('Your choice stays ${mode == 'benefits' ? tr('JalLink Benefits') : tr('Direct Delivery')}.'),
+        Box(
+          child: Column(children: [
+            KV('${q.i('bottles')} bottles × ${rupee(q.i('price'))}', rupee(b.i('base'))),
+            if (b.i('free') > 0) KV('Free bottles (${b.i('free')} × ${rupee(q.i('freeValue', 2500))})', '−${rupee(b.i('freeValue'))}', color: C.leafText),
+            if (b.i('free') > 0) KV('Water', rupee(b.i('water'))),
+            KV('Platform fee (GST included)', rupee(b.i('fee'))),
+            KV('To pay', rupee(b.i('amount')), big: true),
+            const SizedBox(height: 6),
+            if (widget.renew) KV('Starts', 'After your current plan') else KV('Starts', relDay(q.s('start'))),
+            if (widget.renew) KV('Valid for', '${q.i('validDays')} days') else KV('Valid till', '${dayMonth(q.s('validTill'))} (${q.i('validDays')} days)'),
+          ]),
+        ),
         if (widget.changePlan != null) LinkBtn('Change plan', icon: Icons.tune_rounded, onTap: widget.changePlan),
         const Note('No refunds. You can pause, skip days or stop after this plan instead.', tone: Tone.marigold),
       ],
-      bottom: Btn(b == null ? 'Choose an option' : 'Pay ${rupee(b.i('amount'))}', onTap: mode == null ? null : _pay),
+      bottom: Btn(_busy ? 'Working it out…' : 'Pay ${rupee(b.i('amount'))}', onTap: _busy ? null : _pay),
     );
   }
 }

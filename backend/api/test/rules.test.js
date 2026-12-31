@@ -17,9 +17,13 @@ assert.strictEqual(R.bottlesFor(plan, '2027-01-02', [{ date: '2027-01-02', bottl
 assert.strictEqual(R.bottlesFor(plan, '2027-01-05', [], [{ from_date: '2027-01-04', days: 3 }]), 0);
 assert.strictEqual(R.bottlesFor(plan, '2027-01-07', [], [{ from_date: '2027-01-04', days: 3 }]), 1);
 // bills (₹23 × 28, fee ₹10, 15%)
-assert.deepStrictEqual(R.bill({ bottles: 28, price: 2300, mode: 'direct', fee: 1000, extraPct: 15, credit: 500 }), { base: 64400, extra: 0, fee: 1000, creditUsed: 0, amount: 65400 });
-assert.deepStrictEqual(R.bill({ bottles: 28, price: 2300, mode: 'benefits', fee: 1000, extraPct: 15, credit: 14000 }), { base: 64400, extra: 9660, fee: 1000, creditUsed: 14000, amount: 61060 });
-assert.deepStrictEqual(R.bill({ bottles: 28, price: 2300, mode: 'benefits', fee: 1000, extraPct: 15, credit: 99999 }).amount, 1000);
+// 31 Dec 2026: water = N×P − F×₹25 (never below 0) + ₹100 fee (GST included); the doc's two examples.
+assert.strictEqual(R.bill({ bottles: 28, price: 2000, fee: 10000, free: 10, freeValue: 2500 }).amount, 41000);
+assert.strictEqual(R.bill({ bottles: 28, price: 3000, fee: 10000, free: 10, freeValue: 2500 }).amount, 69000);
+assert.strictEqual(R.bill({ bottles: 28, price: 2300, fee: 10000 }).amount, 74400);
+assert.strictEqual(R.bill({ bottles: 2, price: 2000, fee: 10000, free: 5, freeValue: 2500 }).amount, 10000); // free capped at N, water floor ₹0
+assert.strictEqual(R.bill({ bottles: 2, price: 2000, fee: 10000, free: 5, freeValue: 2500 }).free, 2);
+assert.strictEqual(R.bill({ bottles: 28, price: 2000, fee: 10000 }).gst, 1525);
 // accept deadline: 1 hour between 7 and 21 IST
 const at = (s) => new Date(s).getTime();
 assert.strictEqual(R.acceptDeadline(at('2027-01-01T19:15:00+05:30'), 60, 7, 21).toISOString(), new Date('2027-01-01T20:15:00+05:30').toISOString());

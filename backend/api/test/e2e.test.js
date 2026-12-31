@@ -18,6 +18,8 @@ const fails = async (code, method, p, body, token) => { const r = await call(met
 const clock = (iso) => ok('POST', '/test/clock', { now: iso });
 const jobs = () => ok('POST', '/test/jobs', {});
 async function login(phone, role) { await ok('POST', '/auth/otp', { phone }); return (await ok('POST', '/auth/verify', { phone, code: '1234', role })).token; }
+// Confirm at the customer's door (the stop carries the customer's pin).
+const deliver = (s, token, extra = {}) => ok('POST', `/partner/deliveries/${s.id}/delivered`, { lat: s.lat, lng: s.lng, ...extra }, token);
 async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }); return (await ok('POST', '/admin/auth/verify', { phone, code: '1234' })).token; }
 
 (async () => {
@@ -53,13 +55,13 @@ async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }
   assert.strictEqual(near.partners.length, 1); assert.strictEqual(near.partners[0].price, 2300); assert.strictEqual(near.partners[0].layer, 'circle');
   const pid = near.partners[0].partnerId;
   const q = await ok('POST', '/plans/quote', { partnerId: pid, bottles: 28, schedule: 'daily', perDelivery: 1, slot: 'morning' }, C1);
-  assert.strictEqual(q.validDays, 60); assert.strictEqual(q.bills.direct.amount, 65400); assert.strictEqual(q.bills.benefits.amount, 75060);
+  assert.strictEqual(q.validDays, 60); assert.strictEqual(q.bill.amount, 74400); assert.strictEqual(q.bill.fee, 10000); assert.strictEqual(q.freeAvailable, 0);
   await fails('plan', 'POST', '/plans/quote', { partnerId: pid, bottles: 20, schedule: 'daily', slot: 'morning' }, C1);
-  log('quote: direct ₹654, benefits ₹750.60, valid 60 days');
+  log('quote: 28 × ₹23 + ₹100 fee = ₹744, valid 60 days');
 
   // Ask for a Benefits plan; payment held; partner accepts; money captured.
-  const req1 = await ok('POST', '/plans', { partnerId: pid, bottles: 28, schedule: 'daily', perDelivery: 1, slot: 'morning', mode: 'benefits' }, C1);
-  assert.strictEqual(req1.payment.amount, 75060);
+  const req1 = await ok('POST', '/plans', { partnerId: pid, bottles: 28, schedule: 'daily', perDelivery: 1, slot: 'morning' }, C1);
+  assert.strictEqual(req1.payment.amount, 74400);
   assert.ok(Math.abs(new Date(req1.expiresAt) - new Date('2027-01-04T11:00:00+05:30')) < 60e3, 'expires 1 hour later');
   await ok('POST', `/payments/${req1.payment.id}/confirm`, {}, C1);
   await fails('request_open', 'POST', '/plans', { partnerId: pid, bottles: 14, schedule: 'daily', slot: 'morning' }, C1);
@@ -68,7 +70,7 @@ async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }
   const acc = await ok('POST', `/partner/requests/plan/${req1.planId}/accept`, {}, PA);
   assert.strictEqual(acc.start, '2027-01-05');
   let me1 = await ok('GET', '/me', null, C1);
-  assert.strictEqual(me1.mode, 'benefits'); assert.strictEqual(me1.plan.validTill, '2027-03-05'); assert.strictEqual(me1.plan.left, 28);
+  assert.strictEqual(me1.mode, 'direct'); assert.strictEqual(me1.freeBottles, 0); assert.strictEqual(me1.plan.validTill, '2027-03-05'); assert.strictEqual(me1.plan.left, 28);
   assert.strictEqual(me1.manager.name, 'Harshit Patel');
   log('C1 plan active from 5 Jan, valid till 5 Mar');
 
@@ -76,14 +78,13 @@ async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }
   const C2 = await login('9000000202', 'customer');
   await ok('PUT', '/me/address', { name: 'Priya', lat: 21.2005, lng: 72.8005, society: 'Om Residency', flat: 'A-1', area: 'Adajan', pincode: '395009', floor: 0 }, C2);
   const q2 = await ok('POST', '/plans/quote', { partnerId: pid, bottles: 14, schedule: 'alternate', slot: 'evening' }, C2);
-  assert.strictEqual(q2.validDays, 60); assert.strictEqual(q2.bills.direct.amount, 29000);
-  const r2 = await ok('POST', '/plans', { partnerId: pid, bottles: 14, schedule: 'alternate', slot: 'evening', mode: 'direct' }, C2);
+  assert.strictEqual(q2.validDays, 60); assert.strictEqual(q2.bill.amount, 38000);
+  const r2 = await ok('POST', '/plans', { partnerId: pid, bottles: 14, schedule: 'alternate', slot: 'evening' }, C2);
   await ok('POST', `/payments/${r2.payment.id}/confirm`, {}, C2);
   await ok('POST', `/partner/requests/plan/${r2.planId}/decline`, {}, PA);
   const pays2 = await ok('GET', '/payments', null, C2);
   assert.strictEqual(pays2.payments[0].status, 'released');
-  // Mode stays Direct (chosen once)
-  const r2b = await ok('POST', '/plans', { partnerId: pid, bottles: 14, schedule: 'alternate', slot: 'evening', mode: 'benefits' }, C2);
+  const r2b = await ok('POST', '/plans', { partnerId: pid, bottles: 14, schedule: 'alternate', slot: 'evening' }, C2);
   assert.strictEqual(r2b.bill.extra, 0);
   await ok('POST', `/payments/${r2b.payment.id}/confirm`, {}, C2);
   await clock('2027-01-04T11:05:00+05:30'); await jobs();
@@ -96,9 +97,17 @@ async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }
   await ok('POST', `/payments/${r2c.payment.id}/confirm`, {}, C2);
   await ok('POST', `/partner/requests/plan/${r2c.planId}/accept`, {}, PA);
 
-  // ---------------- Levels: Direct can't; C3 Benefits gets one from C1
-  await fails('not_benefits', 'POST', '/levels/give', { phone: '9000000201' }, C2);
+  // ---------------- Invite: C3 joins with C1's code (once; not your own)
   const C3 = await login('9000000203', 'customer');
+  const inv1 = await ok('GET', '/invite', null, C1);
+  assert.match(inv1.code, /^JL-[A-Z0-9]{4}$/); assert.strictEqual(inv1.max, 15);
+  const inv3 = await ok('GET', '/invite', null, C3);
+  await fails('code', 'POST', '/invite/code', { code: inv3.code }, C3);
+  await fails('code', 'POST', '/invite/code', { code: 'JL-0000' }, C3);
+  await ok('POST', '/invite/code', { code: inv1.code.toLowerCase() }, C3);
+  await fails('done', 'POST', '/invite/code', { code: inv1.code }, C3);
+  await fails('code', 'POST', '/invite/code', { code: inv3.code }, C1); // C1 invited C3: no circle
+  assert.strictEqual((await ok('GET', '/invite', null, C1)).friends[0].name, 'A friend'); // no name yet
   // A new address needs an area and a 6-digit pincode (they decide which partners can serve it).
   await fails('pincode', 'PUT', '/me/address', { name: 'Hardik', lat: 21.199, lng: 72.799, flat: 'C-5', area: 'Adajan', floor: 1 }, C3);
   await fails('pincode', 'PUT', '/me/address', { name: 'Hardik', lat: 21.199, lng: 72.799, flat: 'C-5', area: 'Adajan', pincode: '39500', floor: 1 }, C3);
@@ -126,8 +135,8 @@ async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }
   assert.ok(todayW.waiting.some((w) => w.city === 'Ahmedabad' && w.area === 'Navrangpura' && w.n === 1), 'waitlist by city on Today');
   await fails('value', 'PUT', '/admin/settings', { changes: { launched_cities: [] } }, A);
   await ok('PUT', '/admin/settings', { changes: { launched_cities: ['Surat', 'Vadodara'] } }, A);
-  const r3 = await ok('POST', '/plans', { partnerId: pid, bottles: 14, schedule: 'daily', slot: 'morning', mode: 'benefits' }, C3);
-  assert.strictEqual(r3.payment.amount, 28000 + 4200 + 1000);
+  const r3 = await ok('POST', '/plans', { partnerId: pid, bottles: 14, schedule: 'daily', slot: 'morning' }, C3);
+  assert.strictEqual(r3.payment.amount, 28000 + 10000);
   await ok('POST', `/payments/${r3.payment.id}/confirm`, {}, C3);
 
   // Team member Vijay, partner accepts C3 for Vijay's route
@@ -140,12 +149,8 @@ async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }
   const vijay = team.team.find((m) => m.name === 'Vijay Rathod'), owner = team.team.find((m) => m.role === 'owner');
   await ok('POST', `/partner/requests/plan/${r3.planId}/accept`, { memberId: vijay.id }, PA);
 
-  const g = await ok('POST', '/levels/give', { phone: '9000000203' }, C1);
-  let lv3 = await ok('GET', '/levels', null, C3);
-  assert.strictEqual(lv3.levels[0].waitingForMe, true);
-  await ok('POST', `/levels/${g.id}/accept`, {}, C3);
-  lv3 = await ok('GET', '/levels', null, C3); assert.strictEqual(lv3.received, 1);
-  log('level C1 → C3 active');
+  assert.strictEqual((await ok('GET', '/free-bottles', null, C1)).balance, 0, 'a friend joining gives nothing');
+  log('C3 joined with C1’s code; first plan gives no free bottle');
 
   // ---------------- Day changes and cut-off
   await ok('POST', '/plan/day', { date: '2027-01-06', bottles: 2 }, C1);
@@ -164,11 +169,14 @@ async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }
   const c1stop = td.stops.find((s) => s.customer === 'Ritul');
   await fails('off_duty', 'POST', `/partner/deliveries/${c1stop.id}/delivered`, {}, PA);
   await ok('POST', '/partner/duty', { on: true }, PA);
-  await ok('POST', `/partner/deliveries/${c1stop.id}/delivered`, { lat: 21.201, lng: 72.801 }, PA);
+  await fails('no_location', 'POST', `/partner/deliveries/${c1stop.id}/delivered`, {}, PA);
+  await fails('too_far', 'POST', `/partner/deliveries/${c1stop.id}/delivered`, { lat: 21.203, lng: 72.801 }, PA); // ~220 m away
+  const dv = await ok('POST', `/partner/deliveries/${c1stop.id}/delivered`, { lat: 21.2014, lng: 72.801 }, PA); // ~45 m
+  assert.ok(dv.awayM > 30 && dv.awayM < 100);
   const vt = await ok('GET', '/partner/today', null, PV);
   assert.ok(vt.stops.every((s) => s.member === 'Vijay Rathod'));
   await ok('POST', '/partner/duty', { on: true }, PV);
-  for (const s of vt.stops) await ok('POST', `/partner/deliveries/${s.id}/delivered`, {}, PV);
+  for (const s of vt.stops) await deliver(s, PV);
   me1 = await ok('GET', '/me', null, C1);
   assert.strictEqual(me1.plan.left, 27); assert.strictEqual(me1.today.canReport, true);
   let w = await ok('GET', '/partner/wallet', null, PA);
@@ -179,7 +187,7 @@ async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }
   const dis = (await ok('GET', '/partner/today', null, PA)).stops.find((s) => s.id === c1stop.id).dispute;
   await ok('POST', `/partner/disputes/${dis.id}/reply`, { reply: 'will_deliver' }, PA);
   await clock('2027-01-05T09:30:00+05:30');
-  const rd = await ok('POST', `/partner/deliveries/${c1stop.id}/delivered`, {}, PA);
+  const rd = await deliver(c1stop, PA);
   assert.strictEqual(rd.redelivered, true);
   await clock('2027-01-05T13:00:00+05:30');
   w = await ok('GET', '/partner/wallet', null, PA);
@@ -199,7 +207,7 @@ async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }
   td = await ok('GET', '/partner/today', null, PA);
   const c1b = td.stops.find((s) => s.customer === 'Ritul');
   assert.strictEqual(c1b.bottles, 2); assert.strictEqual(c1b.changed, true);
-  await ok('POST', `/partner/deliveries/${c1b.id}/delivered`, {}, PA);
+  await deliver(c1b, PA);
   await ok('POST', `/deliveries/${c1b.id}/report`, { reason: 'not_received' }, C1);
   await clock('2027-01-06T21:05:00+05:30'); await jobs();
   me1 = await ok('GET', '/me', null, C1);
@@ -214,40 +222,32 @@ async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }
   td = await ok('GET', '/partner/today', null, PA);
   assert.ok(!td.stops.some((s) => s.customer === 'Ritul'));
 
-  // ---------------- Renewal pays level credit to C3 (5% of ₹644 = ₹32.20)
-  const ren = await ok('POST', '/plans', { renew: true, bottles: 28, schedule: 'daily', slot: 'morning' }, C1);
-  assert.strictEqual(ren.payment.amount, 75060);
+  // ---------------- Renewals: C1 renews (no free bottles yet); friend C3 renews → C1 gets 1 free bottle
+  const ren = await ok('POST', '/plans', { renew: true, bottles: 28, schedule: 'daily', slot: 'morning', useFree: true }, C1);
+  assert.strictEqual(ren.payment.amount, 74400);
   const conf = await ok('POST', `/payments/${ren.payment.id}/confirm`, {}, C1);
   assert.strictEqual(conf.status, 'queued_active');
-  lv3 = await ok('GET', '/levels', null, C3);
-  assert.strictEqual(lv3.credit, 3220);
   me1 = await ok('GET', '/me', null, C1); assert.ok(me1.queued);
-  log('C1 renewed (queued); C3 got ₹32.20 credit');
-  // C3's next plan uses the credit
-  const q3 = await ok('POST', '/plans/quote', { partnerId: pid, bottles: 14, schedule: 'daily', slot: 'morning' }, C3);
-  assert.strictEqual(q3.bills.benefits.creditUsed, 3220); assert.strictEqual(q3.bills.benefits.amount, 33200 - 3220);
-
-  // Give limit: 3
-  await ok('POST', '/levels/give', { phone: '9000000301' }, C1);
-  await ok('POST', '/levels/give', { phone: '9000000302' }, C1);
-  for (const ph of ['9000000301', '9000000302']) {
-    const T = await login(ph, 'customer');
-    const lv = await ok('GET', '/levels', null, T);
-    await ok('POST', `/levels/${lv.levels[0].id}/accept`, {}, T);
-  }
-  await fails('full', 'POST', '/levels/give', { phone: '9000000303' }, C1);
-  log('give limit of 3 enforced');
+  const ren3 = await ok('POST', '/plans', { renew: true, bottles: 14, schedule: 'daily', slot: 'morning' }, C3);
+  await ok('POST', `/payments/${ren3.payment.id}/confirm`, {}, C3);
+  const fb1 = await ok('GET', '/free-bottles', null, C1);
+  assert.strictEqual(fb1.balance, 1); assert.strictEqual(fb1.items[0].note, 'Ha*** renewed');
+  // The free bottle counts ₹25 off the water at the next renewal; the ₹100 fee stays.
+  const q1f = await ok('POST', '/plans/quote', { renew: true, bottles: 28, schedule: 'daily', slot: 'morning', useFree: true }, C1);
+  assert.strictEqual(q1f.bill.amount, 74400 - 2500); assert.strictEqual(q1f.bill.free, 1); assert.strictEqual(q1f.withoutFree.amount, 74400);
+  log('C1 renewed (queued); friend C3 renewed → C1 has 1 free bottle (₹25 off)');
 
   // ---------------- Stage bonus (admin lowers Gold to 4 bottles, ₹50)
   await ok('PUT', '/admin/settings', { changes: { stages: [{ code: 'gold', name: 'Gold', from: 4, reward_paise: 5000 }, { code: 'platinum', name: 'Platinum', from: 15001, reward_paise: 1000000 }, { code: 'jallink', name: 'JalLink Partner', from: 30001, reward_paise: 0, benefit: 'Family mediclaim or school fees' }] } }, A);
   const vt7 = await ok('GET', '/partner/today', null, PV);
-  for (const s of vt7.stops) await ok('POST', `/partner/deliveries/${s.id}/delivered`, {}, PV);
+  for (const s of vt7.stops) await deliver(s, PV);
   const owner7 = (await ok('GET', '/partner/today', null, PA)).stops.filter((s) => s.status === 'scheduled');
-  for (const s of owner7) await ok('POST', `/partner/deliveries/${s.id}/delivered`, {}, PA);
+  for (const s of owner7) await deliver(s, PA);
   const st = await ok('GET', '/partner/stage', null, PA);
   assert.strictEqual(st.lifetime, 4); assert.strictEqual(st.stage, 'gold');
   const ast = await ok('GET', '/admin/stages', null, A);
   const ev = ast.events.find((e) => e.stage === 'gold');
+  assert.strictEqual(ev.status, 'to_approve'); // rewards wait for JalLink to check
   await ok('POST', `/admin/stages/${ev.id}/done`, {}, A);
   w = await ok('GET', '/partner/wallet', null, PA);
   assert.ok(w.bonuses.some((b) => b.kind === 'stage_bonus' && b.amount === 5000));
@@ -256,7 +256,9 @@ async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }
   // ---------------- Withdraw: bank first, minimum, once a day, admin sends with UTR
   await fails('no_bank', 'POST', '/partner/withdraw', { amount: 20 }, PA);
   await fails('pan', 'PUT', '/partner/bank', { holder: 'Ramesh Patel', account: '123456789012', ifsc: 'SBIN0001234', pan: 'BAD' }, PA);
-  await ok('PUT', '/partner/bank', { holder: 'Ramesh Patel', account: '123456789012', ifsc: 'SBIN0001234', pan: 'ABCDE1234F' }, PA);
+  await ok('POST', '/partner/bank/otp', {}, PA);
+  await fails('wrong_code', 'PUT', '/partner/bank', { holder: 'Ramesh Patel', account: '123456789012', ifsc: 'SBIN0001234', pan: 'ABCDE1234F', code: '9999' }, PA);
+  await ok('PUT', '/partner/bank', { holder: 'Ramesh Patel', account: '123456789012', ifsc: 'SBIN0001234', pan: 'ABCDE1234F', code: '1234' }, PA);
   await fails('amount', 'POST', '/partner/withdraw', { amount: 20 }, PA); // below ₹500
   await ok('PUT', '/admin/settings', { changes: { withdraw_min_paise: 1000 } }, A);
   // Map tiles: switchable from admin, checked, and read by the app before sign-in
@@ -297,7 +299,7 @@ async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }
   assert.ok(tb.stops.length >= 1 && tb.stops.every((s) => s.extra));
   await ok('POST', '/partner/duty', { on: true }, PB);
   const ritulB = tb.stops.find((s) => s.customer === 'Ritul');
-  await ok('POST', `/partner/deliveries/${ritulB.id}/delivered`, {}, PB);
+  await deliver(ritulB, PB);
   const ta = await ok('GET', '/partner/today', null, PA);
   assert.ok(!ta.stops.some((s) => s.customer === 'Ritul'));
   log('JalLink move: Om Jal delivered Shree Water’s customer on 9 Jan, paid at the original ₹23');
@@ -325,18 +327,139 @@ async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }
   const bs = td.stops.find((s) => s.bulk);
   assert.strictEqual(bs.bottles, 10);
   await ok('POST', '/partner/duty', { on: true }, PA);
-  await ok('POST', `/partner/deliveries/${bs.id}/delivered`, {}, PA);
+  await deliver(bs, PA);
   const c2plan = (await ok('GET', '/plan', null, C2)).plan;
   assert.ok(c2plan.left >= 13, 'bulk must not use plan bottles');
   log('bulk order: 10 bottles, no fee, plan untouched');
 
-  // ---------------- Address: moving needs support while a plan runs
-  await fails('plan_running', 'PUT', '/me/address', { lat: 21.25, lng: 72.85, flat: 'X' }, C1);
+  // ================ 31 Dec 2026 features
+  await clock('2027-01-13T10:00:00+05:30');
+  // Help tickets with replies
+  const tk = await ok('POST', '/support/tickets', { category: 'Delivery', message: 'Bottle was late today' }, C1);
+  assert.match(tk.code, /^JL-\d{4}$/);
+  await ok('POST', `/admin/tickets/${tk.id}/reply`, { message: 'Sorry. We spoke to the partner.' }, A);
+  assert.strictEqual((await ok('GET', `/support/tickets/${tk.id}`, null, C1)).replies.length, 1);
+  // GST bill page (signed link)
+  const capd = (await ok('GET', '/payments', null, C1)).payments.find((p) => p.status === 'captured');
+  const bl = await ok('GET', `/payments/${capd.id}/bill`, null, C1);
+  const billPage = await fetch(BASE + bl.url);
+  assert.strictEqual(billPage.status, 200); assert.ok((await billPage.text()).includes('Tax invoice'));
+  assert.strictEqual((await fetch(BASE + bl.url.slice(0, -4) + 'abcd')).status, 404);
+  log('help ticket replied; GST bill opens by signed link only');
+
+  // Uploads and partner documents (private to the owner and admins)
+  const png = Buffer.from('89504E470D0A1A0A' + '00'.repeat(300), 'hex').toString('base64');
+  await fails('mime', 'POST', '/files', { purpose: 'document', mime: 'image/jpeg', data: png }, PA);
+  const f = await ok('POST', '/files', { purpose: 'document', mime: 'image/png', data: png }, PA);
+  await fails('number', 'PUT', '/partner/documents/pan', { fileId: f.id, number: 'BAD' }, PA);
+  await ok('PUT', '/partner/documents/pan', { fileId: f.id, number: 'abcde1234f' }, PA);
+  assert.strictEqual((await fetch(BASE + f.url)).status, 401);
+  assert.strictEqual((await fetch(BASE + f.url, { headers: { authorization: 'Bearer ' + C1 } })).status, 403);
+  assert.strictEqual((await fetch(BASE + f.url, { headers: { authorization: 'Bearer ' + PA } })).status, 200);
+  await ok('POST', `/admin/documents/${setup.partnerId}/pan`, { decision: 'verify' }, A);
+  const docs = await ok('GET', '/partner/documents', null, PA);
+  assert.strictEqual(docs.done, 1); assert.strictEqual(docs.total, 7); assert.strictEqual(docs.items.find((d) => d.kind === 'pan').last4, '234F');
+  log('document uploaded, private, verified (1 of 7)');
+
+  // Ads on Home
+  await fails('link', 'POST', '/admin/banners', { place: 'home_ad', title: 'Diwali offer', link: 'http://x.com' }, A);
+  await ok('POST', '/admin/banners', { place: 'home_ad', title: 'Diwali offer', subtitle: '10% off at Om Sweets', link: 'https://example.com' }, A);
+  assert.strictEqual((await ok('GET', '/banners?place=home_ad', null, C1)).items.length, 1);
+
+  // Live bulk order: own partner first for 10 minutes, then nearby partners; first to accept; 4-digit code
+  const lq = await ok('POST', '/bulk/live', { bottles: 3, where: 'saved', useFree: true, quote: true }, C1);
+  assert.strictEqual(lq.bill.amount, 3 * 2300 - 2500); assert.strictEqual(lq.ownPartner, 'Shree Water');
+  const lo = await ok('POST', '/bulk/live', { bottles: 3, where: 'saved', useFree: true }, C1);
+  await ok('POST', `/payments/${lo.payment.id}/confirm`, {}, C1);
+  assert.strictEqual((await ok('GET', '/partner/live', null, PA)).items[0].own, true);
+  assert.strictEqual((await ok('GET', '/partner/live', null, PB)).items.length, 0);
+  await clock('2027-01-13T10:11:00+05:30'); await jobs();
+  assert.strictEqual((await ok('GET', '/partner/live', null, PA)).items.length, 0);
+  await ok('POST', '/partner/location', { lat: 21.205, lng: 72.80 }, PB);
+  assert.strictEqual((await ok('GET', '/partner/live', null, PB)).items.length, 1);
+  await ok('POST', `/partner/live/${lo.bulkId}/accept`, {}, PB);
+  await fails('gone', 'POST', `/partner/live/${lo.bulkId}/accept`, {}, PA);
+  const track = await ok('GET', `/bulk/live/${lo.bulkId}`, null, C1);
+  assert.strictEqual(track.status, 'accepted'); assert.strictEqual(track.partner.name, 'Om Jal'); assert.match(track.code, /^\d{4}$/); assert.ok(track.etaMin >= 2);
+  const lstop = (await ok('GET', '/partner/today', null, PB)).stops.find((s) => s.bulk);
+  await fails('code', 'POST', `/partner/deliveries/${lstop.id}/delivered`, { lat: lstop.lat, lng: lstop.lng, code: '0000' }, PB);
+  await deliver(lstop, PB, { code: track.code });
+  assert.strictEqual((await ok('GET', '/free-bottles', null, C1)).balance, 0, 'free bottle used on the live order');
+  log('live order: own partner missed 10 min → Om Jal accepted, delivered with code; free bottle used');
+
+  // Partner Today / Tomorrow
+  await fails('closed', 'PUT', '/partner/days', { day: 'tomorrow', on: false }, PB);
+  await clock('2027-01-13T13:00:00+05:30');
+  const offB = await ok('PUT', '/partner/days', { day: 'tomorrow', on: false }, PB);
+  assert.strictEqual(offB.state, 'off');
+  assert.strictEqual((await ok('GET', '/partner/days', null, PB)).tomorrow, 'advance');
+  await ok('PUT', '/partner/days', { day: 'tomorrow', on: true }, PB);
+  assert.strictEqual((await ok('GET', '/partner/days', null, PB)).tomorrow, 'on');
+
+  // Notices: explain within 24 h; first proven = warning, then ₹500 each; 2 penalties in a month = 2 days off
+  const raise = async (d) => { const n = await ok('POST', '/admin/notices', { partnerId: pme.partner.code, kind: 'complaint', details: d }, A); await ok('POST', `/partner/notices/${n.id}/explain`, { explanation: 'I was late because of traffic' }, PA); return n; };
+  const n1 = await ok('POST', '/admin/notices', { partnerId: pme.partner.code, kind: 'complaint', details: 'Rude to customer (call record)' }, A);
+  await fails('wait', 'POST', `/admin/notices/${n1.id}/decide`, { decision: 'proven' }, A);
+  await ok('POST', `/partner/notices/${n1.id}/explain`, { explanation: 'Sorry, it will not happen again' }, PA);
+  await fails('closed', 'POST', `/partner/notices/${n1.id}/explain`, { explanation: 'again' }, PA);
+  assert.strictEqual((await ok('POST', `/admin/notices/${n1.id}/decide`, { decision: 'proven' }, A)).status, 'warning');
+  const n2 = await raise('Late twice (GPS)');
+  assert.strictEqual((await ok('POST', `/admin/notices/${n2.id}/decide`, { decision: 'proven' }, A)).status, 'penalty');
+  const n3 = await raise('Not delivered (customer photo)');
+  const d3 = await ok('POST', `/admin/notices/${n3.id}/decide`, { decision: 'proven' }, A);
+  assert.strictEqual(d3.status, 'penalty'); assert.deepStrictEqual(d3.suspended, { from: '2027-01-14', to: '2027-01-15' });
+  await fails('suspended', 'PUT', '/partner/days', { day: 'tomorrow', on: true }, PA);
+  const ws = await ok('GET', '/partner/wallet/summary?period=month', null, PA);
+  assert.strictEqual(ws.deductions.penalty, 100000);
+  const nl = await ok('GET', '/partner/notices', null, PA);
+  assert.deepStrictEqual(nl.items.map((n) => n.status).sort(), ['penalty', 'penalty', 'warning']);
+  // Tonight the 14 Jan stops are made and go to Om Jal for the suspension days.
+  await clock('2027-01-13T20:30:00+05:30'); await jobs(); await jobs();
+  const pb14 = await ok('GET', '/partner/today?date=2027-01-14', null, PB);
+  assert.ok(pb14.stops.some((s) => s.customer === 'Ritul' && s.extra), 'Ritul served by Om Jal while Shree Water is suspended');
+  log('notice: warning, ₹500, ₹500 → 2 days suspended; customers covered by Om Jal');
+
+  // Business Contact: free listing, JalLink approves, others find, rate and report
+  const bizPhoto = await ok('POST', '/files', { purpose: 'business', mime: 'image/png', data: png }, C2);
+  await fails('consent', 'POST', '/biz', { name: 'Priya Beauty', category: 'salon' }, C2);
+  const bz = await ok('POST', '/biz', { name: 'Priya Beauty Parlour', category: 'salon', area: 'Adajan', address: 'Shop 4, Om Residency', lat: 21.2005, lng: 72.8005, phone: '9000000202',
+    hours: { 1: ['10:00', '20:00'], 2: ['10:00', '20:00'], 3: ['10:00', '20:00'], 4: ['10:00', '20:00'], 5: ['10:00', '20:00'], 6: ['10:00', '20:00'], 7: null }, photoId: bizPhoto.id, consent: true }, C2);
+  assert.strictEqual((await ok('GET', '/biz?category=salon', null, C1)).items.length, 0, 'hidden until approved');
+  await ok('POST', `/admin/listings/${bz.id}`, { decision: 'approve' }, A);
+  const found = await ok('GET', '/biz?q=priya&lat=21.201&lng=72.801', null, C1);
+  assert.strictEqual(found.items.length, 1); assert.strictEqual(found.items[0].open, false); // 8:30 PM, closes at 8 assert.ok(found.items[0].distanceKm < 1);
+  assert.strictEqual((await fetch(BASE + found.items[0].photo)).status, 200, 'business photos are public');
+  await fails('own', 'POST', `/biz/${bz.id}/rate`, { stars: 5 }, C2);
+  await ok('POST', `/biz/${bz.id}/rate`, { stars: 4 }, C1);
+  await ok('POST', `/biz/${bz.id}/rate`, { stars: 5 }, C1); // changes, not adds
+  const one = await ok('GET', `/biz/${bz.id}`, null, C1);
+  assert.strictEqual(one.rating, 5); assert.strictEqual(one.ratings, 1); assert.strictEqual(one.myStars, 5);
+  await ok('POST', `/biz/${bz.id}/report`, { reason: 'wrong_number' }, C1);
+  const bh = await ok('GET', '/biz/home', null, C1);
+  assert.strictEqual(bh.categories.length, 8); assert.strictEqual(bh.categories.find((c) => c.code === 'salon').n, 1);
+  log('Business Contact: listed, approved, found nearby (closed after 8 PM), rated, reported');
+
+  // New phone number by OTP to the new number
+  await fails('taken', 'POST', '/me/phone/otp', { phone: '9000000201' }, C9);
+  await ok('POST', '/me/phone/otp', { phone: '9000000298' }, C9);
+  await fails('wrong_code', 'POST', '/me/phone/verify', { phone: '9000000298', code: '1111' }, C9);
+  assert.strictEqual((await ok('POST', '/me/phone/verify', { phone: '9000000298', code: '1234' }, C9)).phone, '+919000000298');
+  await ok('PUT', '/me/lang', { lang: 'hi' }, C1);
+  await ok('PUT', '/me/autopay', { on: true, useFree: true }, C1);
+  me1 = await ok('GET', '/me', null, C1);
+  assert.strictEqual(me1.lang, 'hi'); assert.strictEqual(me1.autopay.on, true);
+  log('phone changed by OTP; language and Autopay saved');
+  // ---------------- Address: moving with a plan; no partner at the new place → JalLink assigns one
+  await fails('area', 'PUT', '/me/address', { lat: 21.25, lng: 72.85, flat: 'X' }, C1);
+  const mvd = await ok('PUT', '/me/address', { lat: 21.25, lng: 72.85, flat: 'X-1', area: 'Vesu', pincode: '395007' }, C1);
+  assert.strictEqual(mvd.moved.pending, true);
   await ok('PUT', '/me/address', { flat: 'B-204', landmark: 'Near Star Bazaar' }, C1);
 
   // ---------------- Stop and delete
   await ok('POST', '/plan/stop', {}, C3);
-  await ok('POST', '/me/delete', { confirm: 'DELETE' }, C2);
+  await ok('POST', '/me/delete/otp', {}, C2);
+  await fails('wrong_code', 'POST', '/me/delete', { code: '0000' }, C2);
+  await ok('POST', '/me/delete', { code: '1234' }, C2);
   await fails('unauthorized', 'GET', '/me', null, C2);
   const audit = await ok('GET', '/admin/audit', null, A);
   assert.ok(audit.log.length >= 8);

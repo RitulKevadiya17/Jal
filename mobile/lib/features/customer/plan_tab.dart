@@ -10,8 +10,12 @@ import '../../data/session.dart';
 import 'account.dart' show History;
 import 'buy.dart';
 import 'home.dart';
+import 'invite.dart' show FreeBottleHistory;
+import '../common/help.dart';
 import '../../core/i18n.dart';
 
+/// Wallet: the plan, renew (with free bottles), Autopay, deliveries and payments with GST bills,
+/// free-bottle history, the partner, and stop / end.
 class PlanTab extends StatelessWidget {
   const PlanTab({super.key});
   @override
@@ -22,7 +26,7 @@ class PlanTab extends StatelessWidget {
           final plan = me.m('plan');
           if (plan == null) {
             return Screen(
-              title: 'My plan',
+              title: 'Wallet',
               back: false,
               onRefresh: session.refresh,
               children: [
@@ -35,7 +39,7 @@ class PlanTab extends StatelessWidget {
           final partner = plan.m('partner') ?? {};
           final queued = me.m('queued') != null;
           return Screen(
-            title: 'My plan',
+            title: 'Wallet',
             back: false,
             onRefresh: session.refresh,
             children: [
@@ -43,7 +47,7 @@ class PlanTab extends StatelessWidget {
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Row(children: [
                     Expanded(child: Tr('${plan.i('bottles')} bottles', style: Tx.d(26))),
-                    Tag(plan.s('mode') == 'benefits' ? 'JalLink Benefits' : 'Direct Delivery', tone: plan.s('mode') == 'benefits' ? Tone.marigold : Tone.teal),
+                    Tag('${plan.i('left')} left', tone: Tone.leaf),
                   ]),
                   const SizedBox(height: 6),
                   KV('Used', '${plan.i('used')} of ${plan.i('bottles')}'),
@@ -64,7 +68,9 @@ class PlanTab extends StatelessWidget {
                 Expanded(child: Btn(queued ? 'Renewed' : 'Renew', kind: BtnKind.ghost, icon: Icons.autorenew_rounded, height: 50, onTap: queued ? null : () => renewPlan(context, plan))),
               ]),
               RowTile(icon: Icons.tune_rounded, title: 'Change plan', sub: 'Bottles, days or time, from your next plan', onTap: queued ? null : () => push(context, ChoosePlan(offer: renewOffer(plan), renew: true, current: plan))),
-              RowTile(icon: Icons.history_rounded, title: 'Deliveries and payments', onTap: () => push(context, const History()), divider: false),
+              RowTile(icon: Icons.card_giftcard_rounded, title: 'Free bottles: ${me.i('freeBottles')}', sub: 'Used at renewal, ${rupee(me.m('config')?.i('freeValue', 2500) ?? 2500)} each', onTap: () => push(context, const FreeBottleHistory())),
+              const _Autopay(),
+              RowTile(icon: Icons.receipt_long_outlined, title: 'Deliveries and payments', sub: 'GST bill for each payment', onTap: () => push(context, const History()), divider: false),
               const Label('Your partner'),
               Box(
                 child: Row(children: [
@@ -76,7 +82,7 @@ class PlanTab extends StatelessWidget {
                   RoundBtn(Icons.chat_outlined, label: 'WhatsApp', onTap: () => whatsApp(partner.s('phone'))),
                 ]),
               ),
-              LinkBtn('Unhappy with your partner? Tell JalLink', onTap: () => push(context, const SupportForm(kind: 'report_partner'))),
+              LinkBtn('Complaint about your partner', icon: Icons.flag_outlined, onTap: () => push(context, const NewTicket(category: 'Partner'))),
               const SizedBox(height: 4),
               if (plan.b('renews'))
                 Btn('Stop after this plan', kind: BtnKind.ghost, height: 50, onTap: () async {
@@ -94,6 +100,32 @@ class PlanTab extends StatelessWidget {
           );
         },
       );
+}
+
+class _Autopay extends StatefulWidget {
+  const _Autopay();
+  @override
+  State<_Autopay> createState() => _AutopayState();
+}
+
+class _AutopayState extends State<_Autopay> {
+  @override
+  Widget build(BuildContext context) {
+    final a = session.me?.m('autopay') ?? {};
+    final days = session.me?.m('config')?.i('autopayNoticeDays', 2) ?? 2;
+    Future<void> set(Map<String, dynamic> b) async {
+      if (await run(() => api.put('/me/autopay', b)) != null) await session.refresh();
+      if (mounted) setState(() {});
+    }
+
+    return Box(
+      padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
+      child: Column(children: [
+        SwitchRow(title: 'Autopay', sub: 'We remind you $days days before your plan ends. Renewal is one tap.', value: a.b('on'), onChanged: (v) => set({'on': v})),
+        if (a.b('on')) SwitchRow(title: 'Use free bottles at renewal', value: a['useFree'] != false, onChanged: (v) => set({'useFree': v})),
+      ]),
+    );
+  }
 }
 
 // ------------------------------------------------------------ support form (shared)
