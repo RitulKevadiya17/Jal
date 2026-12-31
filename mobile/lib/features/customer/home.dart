@@ -99,7 +99,7 @@ class _NoPlan extends StatelessWidget {
               const SizedBox(height: 8),
               Tr(
                 d != null
-                    ? (d.s('status') == 'expired' ? 'They didn’t answer in time. No money was taken.' : 'They declined. No money was taken.')
+                    ? (d.s('status') == 'expired' ? 'They didn’t answer in time. ${tr(moneyBack())}' : 'They declined. ${tr(moneyBack())}')
                     : 'Pick a partner near you and choose a plan. Deliveries start the next morning.',
                 style: Tx.bodyMuted,
               ),
@@ -222,7 +222,7 @@ class _WaitingState extends State<_Waiting> {
           Btn('Pay ${rupee(req.i('amount'))}', onTap: () async {
             if (await payNow(context, req.m('payment') ?? {})) await session.refresh();
           }),
-        if (paid) const Note('If they don’t answer in time, the request ends by itself and no money is taken. You can call them to speed things up.'),
+        if (paid) Note(livePayments ? 'If they don’t answer in time, the request ends by itself and your money comes back in 5–7 working days. You can call them to speed things up.' : 'If they don’t answer in time, the request ends by itself and no money is taken. You can call them to speed things up.'),
         const SizedBox(height: 10),
         Row(children: [
           Expanded(child: Btn('Call', kind: BtnKind.ghost, icon: Icons.call_rounded, height: 50, onTap: () => callPhone(p.s('phone')))),

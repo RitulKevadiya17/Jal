@@ -68,7 +68,8 @@ async function readJson(req, max = 1e6) {
   const chunks = []; let size = 0;
   for await (const c of req) { size += c.length; if (size > max) throw L.bad('too_large', 'The file is too big. Use a photo under 2.5 MB.'); chunks.push(c); }
   if (!chunks.length) return {};
-  try { return JSON.parse(Buffer.concat(chunks).toString()); } catch { throw L.bad('invalid_json'); }
+  const raw = Buffer.concat(chunks).toString();
+  try { const j = JSON.parse(raw); if (j && typeof j === 'object') Object.defineProperty(j, '__raw', { value: raw }); return j; } catch { throw L.bad('invalid_json'); }
 }
 
 // Admin website: static files from /admin
@@ -152,7 +153,7 @@ const server = http.createServer(async (req, res) => {
     const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
     const ctx = await loadWho(req, r.guard);
     const body = req.method === 'GET' ? {} : await readJson(req, /^\/(admin\/)?files$/.test(url.pathname) ? 3.6e6 : 1e6);
-    out = await r.fn({ ...ctx, params, query: Object.fromEntries(url.searchParams), body });
+    out = await r.fn({ ...ctx, params, query: Object.fromEntries(url.searchParams), body, raw: body.__raw || '', headers: req.headers });
   } catch (e) {
     const own = e instanceof L.HttpError;
     status = e.status || (e.code === '22P02' ? 404 : e.code === '23505' ? 409 : e.code && /^2/.test(e.code) ? 400 : 500);
@@ -188,6 +189,7 @@ require('./routes/partner')(ctx);
 require('./routes/admin')(ctx);
 require('./routes/v4')(ctx);
 require('./routes/admin4')(ctx);
+require('./routes/webhooks')(ctx);
 const jobs = require('./jobs');
 jobs.init(db);
 

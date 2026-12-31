@@ -86,8 +86,8 @@ class _LiveOrderState extends State<LiveOrder> {
             ]),
           ),
         Note(own == null
-            ? 'Partners within ${q?.i('radiusKm', 3) ?? 3} km see your order. The first to accept brings it. If no one takes it in 3 hours, no money is taken.'
-            : '$own gets it first for ${q?.i('ownMinutes', 10) ?? 10} minutes. Then partners within ${q?.i('radiusKm', 3) ?? 3} km can take it. If no one takes it, no money is taken.'),
+            ? 'Partners within ${q?.i('radiusKm', 3) ?? 3} km see your order. The first to accept brings it. If no one takes it in 3 hours, ${livePayments ? tr('your money comes back in 5–7 working days.') : tr('no money is taken.')}'
+            : '$own gets it first for ${q?.i('ownMinutes', 10) ?? 10} minutes. Then partners within ${q?.i('radiusKm', 3) ?? 3} km can take it. If no one takes it, ${livePayments ? tr('your money comes back in 5–7 working days.') : tr('no money is taken.')}'),
         LinkBtn('Need it on another day? Schedule a bulk order', onTap: () {
           final plan = session.me?.m('plan');
           if (plan == null) return toast('Bulk orders for a later day need a plan. Use Order now instead.');
@@ -147,7 +147,7 @@ class _LiveTrackState extends State<LiveTrack> {
           const Center(child: Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator())),
           P(x.s('stage') == 'own' ? 'Your partner has a few minutes to accept. Then partners near you can take it.' : 'Partners near you can see your order now. The first to accept brings it.', center: true),
           Btn('Cancel order', kind: BtnKind.danger, height: 48, onTap: () async {
-            if (!await confirm(context, title: 'Cancel this order?', text: 'No money is taken.', ok: 'Cancel order', danger: true)) return;
+            if (!await confirm(context, title: 'Cancel this order?', text: livePayments ? 'Your money comes back to you in 5–7 working days.' : 'No money is taken.', ok: 'Cancel order', danger: true)) return;
             if (await run(() => api.post('/bulk/live/${widget.id}/cancel'), done: 'Cancelled.') != null) await _load();
           }),
         ],
@@ -176,7 +176,7 @@ class _LiveTrackState extends State<LiveTrack> {
           const Note('The partner can confirm only with this code, at your door.'),
         ],
         if (st == 'delivered') const Note('Delivered. Thank you for using JalLink.', tone: Tone.leaf),
-        if (st == 'expired') const Note('No partner was free this time. No money was taken.', tone: Tone.marigold),
+        if (st == 'expired') Note('No partner was free this time. ${tr(moneyBack())}', tone: Tone.marigold),
       ],
     );
   }

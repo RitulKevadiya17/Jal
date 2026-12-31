@@ -55,16 +55,26 @@ at them before launch.
 India requires every business SMS to be registered on DLT.
 1. Register your business as a **Principal Entity** on a DLT portal (Jio, Vi, Airtel or BSNL).
 2. Register a **sender ID (header)**, e.g. `JALLNK`.
-3. Register two **templates**:
-   - Login code (category: Service Implicit / OTP), e.g.
-     `{#var#} is your JalLink login code. It expires in 10 minutes. Do not share it.`
-   - Delivery (Service Implicit), e.g.
-     `JalLink: {#var#} bottle(s) delivered by {#var#} at {#var#}. Not received? Report in the app within 3 hours.`
-4. Create a **MSG91** account, link the DLT entity, header and templates, and create the matching
-   MSG91 OTP template and flow.
-5. On the server, fill in `MSG91_AUTH_KEY`, `MSG91_OTP_TEMPLATE`, `MSG91_DELIVERY_TEMPLATE`, then
+3. Register these **templates** (category Service Implicit; the login code as OTP). Register the
+   text exactly, with `{#var#}` where a value goes. Each value is at most 30 characters.
+
+   | Server setting | When | Template text | Values |
+   |---|---|---|---|
+   | `MSG91_OTP_TEMPLATE` | Login, new number, delete account, bank change | `{#var#} is your JalLink code. It expires in 10 minutes. Do not share it with anyone. -JalLink` | the code |
+   | `MSG91_ACCEPTED_TEMPLATE` | Partner accepted a new plan | `JalLink: {#var#} accepted your water plan. Deliveries start {#var#}.` | partner, start date |
+   | `MSG91_LIVE_TEMPLATE` | A partner took a live order | `JalLink: {#var#} is bringing your water now. Give code {#var#} at the door.` | partner, 4-digit code |
+   | `MSG91_NOTICE_TEMPLATE` | Notice to a partner | `JalLink notice: please explain within {#var#} hours in the app, Account > Records > Notices.` | hours |
+   | `MSG91_PENALTY_TEMPLATE` | Penalty to a partner | `JalLink: a penalty of {#var#} was taken from your wallet. See Account > Records > Notices.` | amount |
+   | `MSG91_SUSPENDED_TEMPLATE` | 2-day suspension | `JalLink: your deliveries are paused on {#var#} and {#var#}. Your customers return to you after.` | two dates |
+
+   Everything else (delivered, new request, approved, bank changed) is a free push notification only.
+4. Create a **MSG91** account and link the DLT entity, header and templates. Make one MSG91 **OTP
+   template** (with `##OTP##` where the code goes) and one MSG91 **flow** for each other row, mapping
+   the values in order to `##var1##`, `##var2##`.
+5. On the server, put `MSG91_AUTH_KEY` and each template id above in `/etc/jallink/env`, then
    `sudo systemctl restart jallink`.
-6. Admin → Settings → Switches: turn on **switch_sms** when delivery SMS should start.
+6. Admin → Settings → Switches: turn on **switch_sms**. A message without its template id set is
+   simply not sent by SMS (the push still goes).
 
 Until this is done, the login code is `1234` (test mode) and delivery messages arrive as in-app
 notifications. **Do not launch publicly with test-mode login.**
@@ -81,20 +91,31 @@ notifications. **Do not launch publicly with test-mode login.**
    `lib/data/push.dart` (`registerPush`). The server already sends pushes.
 
 ## 7. Payments (Razorpay) and partner payouts (RazorpayX)
-**Razorpay** (customers pay):
-1. Sign up at razorpay.com and complete KYC with the business details. Razorpay checks your website,
-   so the policy pages (step 4) must be live first.
-2. Ask Razorpay to allow **manual capture** (authorise now, capture later). JalLink holds the
-   money when a customer asks for a plan and captures it only when the partner accepts.
-   Set the auto-refund window for uncaptured payments to at least 1 day.
-3. Create **live API keys**. On the server: `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`; restart.
-4. Tell me when 3 is done: I add `razorpay_flutter` to the app and fill in `lib/data/payments.dart`.
-   Test with Razorpay **test keys** first (on a test server), then switch to live keys.
+**Razorpay** (customers pay). The app and server are ready; only the account and keys are needed.
+1. Sign up at razorpay.com and complete KYC with the business details (PAN, GST, current account,
+   address proof). Razorpay checks the website, so the policy pages (step 4) must be live first.
+2. Dashboard → Account & Settings → **Capture and refund settings** → Manual capture, timeout
+   **1 day**. JalLink holds the money when a customer asks for a plan and captures it only when the
+   partner accepts (within 1 hour). If no one accepts, Razorpay returns it to the customer in 5–7
+   working days; the app says so.
+3. Dashboard → Webhooks → add `https://jallink.com/webhooks/razorpay` with a secret you choose, and
+   tick `payment.authorized`, `payment.failed`, `payout.processed`, `payout.reversed`,
+   `payout.failed`, `payout.rejected`. The webhook records a payment even if the customer's app
+   closes during payment; the server also checks open orders every few minutes.
+4. First with **test keys**: on the server put `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`,
+   `RAZORPAY_WEBHOOK_SECRET` in `/etc/jallink/env`, restart, and buy a plan with Razorpay's test UPI
+   (`success@razorpay`). Check: partner accepts → payment captured; partner declines → refunded.
+5. Then switch to **live keys** the same way. Nothing in the app changes.
+6. Fees: about 2% of each payment + 18% GST, on the whole amount (water and the ₹100 fee). Ask
+   Razorpay for a lower UPI rate as volume grows.
+7. JalLink collects for partners and pays them out: ask your CA whether **Razorpay Route** (split
+   settlement to partners) is needed for this marketplace model.
 
 **RazorpayX** (paying partners, optional at first):
 1. Open a RazorpayX account (needs the business current account).
 2. Create API keys and note the account number. On the server: `RAZORPAYX_KEY_ID`,
-   `RAZORPAYX_KEY_SECRET`, `RAZORPAYX_ACCOUNT`; restart.
+   `RAZORPAYX_KEY_SECRET`, `RAZORPAYX_ACCOUNT`; restart. The same webhook marks withdrawals sent or
+   failed (failed ones go back to the partner's wallet).
 
 Until RazorpayX is set up, withdrawals are **manual**: Admin → Money shows the partner's bank
 details; you pay from your bank and enter the UTR.

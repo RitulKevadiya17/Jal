@@ -94,7 +94,7 @@ module.exports = ({ db, route, core }) => {
     await t.query(`UPDATE partners SET bank_holder = $2, bank_account_enc = $3, bank_last4 = $4, bank_ifsc = $5, pan_enc = COALESCE($6, pan_enc), payout_ref = $7, bank_verified_at = now() WHERE id = $1`,
       [p.id, b.holder, b.account_enc, b.last4, b.ifsc, b.pan_enc, ref]);
     await t.query(`UPDATE bank_changes SET status = 'approved', decided_at = now() WHERE id = $1`, [b.id]);
-    await core.notify(t, p.owner_id, 'bank', 'Bank account changed', `Withdrawals now go to the account ending ${b.last4}.`, {}, { sms: true });
+    await core.notify(t, p.owner_id, 'bank', 'Bank account changed', `Withdrawals now go to the account ending ${b.last4}.`, {}, { sms: true, smsVars: { var1: b.last4 } });
     await audit(t, admin, 'bank_change_approve', 'partner', p.id, { last4: b.last4 });
     return { ok: true };
   }));

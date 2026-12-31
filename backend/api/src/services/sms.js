@@ -1,7 +1,7 @@
 'use strict';
 // SMS through MSG91. Without MSG91_AUTH_KEY it runs in test mode: the login code is TEST_OTP (1234)
 // and messages are only logged. India needs DLT-approved templates for every SMS.
-//   MSG91_AUTH_KEY, MSG91_OTP_TEMPLATE (OTP template id), MSG91_DELIVERY_TEMPLATE (flow template id)
+//   MSG91_AUTH_KEY, MSG91_OTP_TEMPLATE (OTP template id), and one flow id per SMS kind (TEMPLATE_ENV below)
 const KEY = process.env.MSG91_AUTH_KEY;
 const live = () => !!KEY;
 const TEST_OTP = process.env.TEST_OTP || '1234';
@@ -28,4 +28,13 @@ async function sendFlow(phone, templateId, vars) {
   if (j.type !== 'success') throw new Error('msg91 flow: ' + (j.message || r.status));
   return { sent: true };
 }
-module.exports = { live, sendOtp, sendFlow, TEST_OTP };
+// MSG91 flow id for each kind of SMS, from the server's environment. A kind without one is not sent
+// by SMS (the push notification and the in-app message still go out).
+// Agreed 31 Dec 2026: SMS only for the login code (sendOtp), partner accepted, the live-order code,
+// and partner notices, penalties and suspension. Everything else is a free push notification.
+const TEMPLATE_ENV = {
+  accepted: 'MSG91_ACCEPTED_TEMPLATE', live_accepted: 'MSG91_LIVE_TEMPLATE',
+  notice: 'MSG91_NOTICE_TEMPLATE', notice_penalty: 'MSG91_PENALTY_TEMPLATE', suspended: 'MSG91_SUSPENDED_TEMPLATE',
+};
+const templateEnv = (kind) => TEMPLATE_ENV[kind] || '';
+module.exports = { live, sendOtp, sendFlow, templateEnv, TEMPLATE_ENV, TEST_OTP };

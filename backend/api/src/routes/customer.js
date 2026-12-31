@@ -365,24 +365,9 @@ module.exports = ({ db, route, core }) => {
     const p = await t.one('SELECT * FROM payments WHERE id = $1 AND customer_id = $2 FOR UPDATE', [params.id, user.id]);
     if (!p) throw notFound();
     if (p.status !== 'created') return { status: p.status };
-    if (p.gateway !== 'test' && !pay.verifySignature(p.gateway_order, body.gatewayPaymentId, body.signature)) throw bad('payment', 'Payment could not be verified.');
-    await t.query(`UPDATE payments SET status = 'held', gateway_payment = $2 WHERE id = $1`, [p.id, body.gatewayPaymentId || 'test_' + p.id]);
-    if (p.plan_id) {
-      const plan = await t.one('SELECT * FROM plans WHERE id = $1', [p.plan_id]);
-      if (plan.renewal_of) {
-        const r = await core.activatePlan(t, plan, null);
-        return { status: 'active', renewal: true, ...r };
-      }
-      const owner = await t.one('SELECT owner_id FROM partners WHERE id = $1', [plan.partner_id]);
-      const c = await t.one('SELECT name FROM users WHERE id = $1', [user.id]);
-      await core.notify(t, owner.owner_id, 'new_request', 'New customer request', `${c.name || 'A customer'} wants ${plan.bottles} bottles. Answer by ${L.fmtTime(plan.request_expires_at)}.`, { planId: plan.id });
-      return { status: 'waiting', expiresAt: plan.request_expires_at };
-    }
-    const bulk = await t.one('SELECT * FROM bulk_orders WHERE id = $1', [p.bulk_id]);
-    if (bulk.live) { const r = await require('../ops').liveStart(t, bulk); return { status: 'waiting', live: r.stage }; }
-    const owner = await t.one('SELECT owner_id FROM partners WHERE id = $1', [bulk.partner_id]);
-    await core.notify(t, owner.owner_id, 'bulk_request', 'Bulk order request', `${bulk.bottles} bottles on ${L.fmtDate(L.dstr(bulk.date))}. Answer by ${L.fmtTime(bulk.request_expires_at)}.`, { bulkId: bulk.id });
-    return { status: 'waiting' };
+    if (p.gateway === 'razorpay' && !pay.verifySignature(p.gateway_order, body.gatewayPaymentId, body.signature)) throw bad('payment', 'Payment could not be verified.');
+    if (p.gateway === 'free' && p.amount > 0) throw bad('payment', 'Payment could not be verified.');
+    return require('../ops').paymentHeld(t, p, p.gateway === 'razorpay' ? body.gatewayPaymentId : `${p.gateway}_${p.id}`);
   }));
 
   route('POST', '/plans/:id/cancel-request', 'customer', async ({ user, params }) => db.tx(async (t) => {

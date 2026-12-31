@@ -24,7 +24,7 @@ const slotLabel = (S, code) => ((S.delivery_slots || []).find((s) => s.code === 
 // ---------------------------------------------------------------- notifications
 async function notify(t, userId, kind, title, body, data = {}, opts = {}) {
   const S = await settings();
-  const wantSms = !!opts.sms && S.switch_sms === true && sms.live();
+  const wantSms = !!opts.sms && !!sms.templateEnv(kind) && S.switch_sms === true && sms.live();
   await t.query('INSERT INTO notifications(user_id, kind, title, body, data, sms) VALUES ($1,$2,$3,$4,$5,$6)', [userId, kind, title, body, JSON.stringify(data), wantSms]);
   // Push and SMS go out after the transaction, never blocking it.
   setImmediate(async () => {
@@ -32,13 +32,19 @@ async function notify(t, userId, kind, title, body, data = {}, opts = {}) {
       const toks = (await db.many('SELECT token FROM devices WHERE user_id = $1', [userId])).map((r) => r.token);
       const r = await push.send(toks, title, body, { kind, ...data });
       for (const d of r.dead) await db.query('DELETE FROM devices WHERE token = $1', [d]);
-      if (wantSms && opts.smsTemplate) {
+      // Each SMS kind has its own DLT-approved MSG91 flow (see docs/GO-LIVE.md, "SMS templates").
+      const tpl = process.env[sms.templateEnv(kind)];
+      if (wantSms && tpl) {
         const u = await db.one('SELECT phone FROM users WHERE id = $1', [userId]);
-        await sms.sendFlow(u.phone, process.env[opts.smsTemplate], opts.smsVars || {});
+        await sms.sendFlow(u.phone, tpl, opts.smsVars || {});
       }
     } catch (e) { console.error('notify send failed', e.message); }
   });
 }
+
+// What to tell a customer when held money is released. In test mode nothing moved; with Razorpay the
+// held amount goes back by itself (5–7 working days).
+const moneyBack = () => (pay.live() ? 'Your money comes back to you in 5–7 working days.' : 'No money was taken.');
 
 // ---------------------------------------------------------------- credit
 async function creditBalance(t, uid) {
@@ -345,6 +351,6 @@ async function deleteAccount(t, userId) {
   await t.query('DELETE FROM waitlist WHERE user_id = $1', [userId]);
 }
 
-module.exports = {
+module.exports = { moneyBack,
   deleteAccount, freeBalance, useFreeBottles, rewardReferrer, maskName, tellPartner, init, settings, resetSettings, slotLabel, notify, creditBalance, matchPartners, planExtras, project, pdates, deliverer, materialize, lockedFor,
   capturePayment, releasePayment, payLevelCredits, activatePlan, startQueued, endPlan, markDelivered, addLifetime, giveBottleBack, wallet };

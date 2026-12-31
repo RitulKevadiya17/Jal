@@ -199,14 +199,14 @@ module.exports = ({ db, route, core }) => {
       if (action === 'decline') {
         await t.query(`UPDATE plans SET status = 'declined', ended_at = now(), end_reason = 'partner_declined' WHERE id = $1`, [plan.id]);
         await core.releasePayment(t, payment, 'Partner declined');
-        await core.notify(t, plan.customer_id, 'declined', `${partner.business_name} couldn’t take your plan`, 'No money was taken. Ask again or choose another partner.', { planId: plan.id });
+        await core.notify(t, plan.customer_id, 'declined', `${partner.business_name} couldn’t take your plan`, core.moneyBack() + ' Ask again or choose another partner.', { planId: plan.id });
         return { ok: true };
       }
       let memberId = body.memberId || null;
       if (memberId && !(await t.one(`SELECT id FROM partner_members WHERE id = $1 AND partner_id = $2 AND status <> 'removed'`, [memberId, partner.id]))) throw bad('member', 'Choose someone from your team.');
       if (!memberId) memberId = (await t.one(`SELECT id FROM partner_members WHERE partner_id = $1 AND role = 'owner'`, [partner.id])).id;
       const r = await core.activatePlan(t, plan, memberId);
-      await core.notify(t, plan.customer_id, 'accepted', `${partner.business_name} accepted`, `Deliveries start ${L.fmtDate(r.start)}.`, { planId: plan.id }, { sms: true });
+      await core.notify(t, plan.customer_id, 'accepted', `${partner.business_name} accepted`, `Deliveries start ${L.fmtDate(r.start)}.`, { planId: plan.id }, { sms: true, smsVars: { var1: partner.business_name.slice(0, 30), var2: L.fmtDate(r.start) } });
       return { ok: true, start: r.start };
     }
     if (type === 'bulk') {
@@ -216,7 +216,7 @@ module.exports = ({ db, route, core }) => {
       if (action === 'decline') {
         await t.query(`UPDATE bulk_orders SET status = 'declined' WHERE id = $1`, [b.id]);
         await core.releasePayment(t, payment, 'Partner declined');
-        await core.notify(t, b.customer_id, 'declined', `${partner.business_name} couldn’t take your bulk order`, 'No money was taken.', { bulkId: b.id });
+        await core.notify(t, b.customer_id, 'declined', `${partner.business_name} couldn’t take your bulk order`, core.moneyBack(), { bulkId: b.id });
         return { ok: true };
       }
       await core.capturePayment(t, payment);
@@ -261,7 +261,7 @@ module.exports = ({ db, route, core }) => {
       await t.query(`UPDATE deliveries SET status = 'delivered', delivered_at = $2, delivered_by = $3, lat = $4, lng = $5, report_until = $6 WHERE id = $1`, [d.id, L.clock.now(), member.id, lat, lng, until]);
       await t.query(`UPDATE disputes SET status = 'redelivered', resolved_at = now() WHERE id = $1`, [dis.id]);
       await t.query(`UPDATE wallet_ledger SET available_at = $2 WHERE delivery_id = $1`, [d.id, until]);
-      await core.notify(t, d.customer_id, 'redelivered', 'Bottle delivered again', `${partner.business_name} brought it at ${L.fmtTime(L.clock.now())}.`, { deliveryId: d.id }, { sms: true });
+      await core.notify(t, d.customer_id, 'redelivered', 'Bottle delivered again', `${partner.business_name} brought it at ${L.fmtTime(L.clock.now())}.`, { deliveryId: d.id }, { sms: true, smsVars: { var1: partner.business_name.slice(0, 30), var2: L.fmtTime(L.clock.now()) } });
       return { ok: true, redelivered: true };
     }
     throw conflict('done', 'This stop is already marked.');

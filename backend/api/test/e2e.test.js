@@ -23,7 +23,7 @@ const deliver = (s, token, extra = {}) => ok('POST', `/partner/deliveries/${s.id
 async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }); return (await ok('POST', '/admin/auth/verify', { phone, code: '1234' })).token; }
 
 (async () => {
-  srv = spawn('node', [path.join(__dirname, '..', 'src', 'app.js')], { env: { ...process.env, DATABASE_URL: DB, PORT, ALLOW_TEST_CLOCK: '1', NO_JOBS: '1', NO_RATE_LIMIT: '1', ADMIN_OWNER_PHONE: '9000000001', JWT_SECRET: 'test' }, stdio: ['ignore', 'ignore', 'inherit'] });
+  srv = spawn('node', [path.join(__dirname, '..', 'src', 'app.js')], { env: { ...process.env, DATABASE_URL: DB, PORT, ALLOW_TEST_CLOCK: '1', NO_JOBS: '1', NO_RATE_LIMIT: '1', ADMIN_OWNER_PHONE: '9000000001', JWT_SECRET: 'test', RAZORPAY_WEBHOOK_SECRET: 'whsec_test' }, stdio: ['ignore', 'ignore', 'inherit'] });
   for (let i = 0; i < 50; i++) { try { await fetch(BASE + '/health'); break; } catch { await new Promise((r) => setTimeout(r, 150)); } }
 
   // Monday 4 Jan 2027, 10:00 IST
@@ -466,6 +466,13 @@ async function adminLogin(phone) { await ok('POST', '/admin/auth/otp', { phone }
   const today = await ok('GET', '/admin/today', null, A);
   assert.ok(today.partners.approved === 2);
   log('stop renewal, delete account, admin audit log');
+
+  // Razorpay webhook: signed body only
+  const hook = async (obj, sig) => { const raw = JSON.stringify(obj); const r = await fetch(BASE + '/webhooks/razorpay', { method: 'POST', headers: { 'content-type': 'application/json', 'x-razorpay-signature': sig ?? require('crypto').createHmac('sha256', 'whsec_test').update(raw).digest('hex') }, body: raw }); return { http: r.status, ...(await r.json()) }; };
+  assert.strictEqual((await hook({ event: 'payment.authorized' }, 'bad')).http, 400);
+  assert.strictEqual((await hook({ event: 'payment.captured', payload: {} })).ignored, 'payment.captured');
+  assert.strictEqual((await hook({ event: 'payment.authorized', payload: { payment: { entity: { order_id: 'order_none', amount: 100, currency: 'INR' } } } })).skipped, true);
+  log('Razorpay webhook: signature checked, unknown orders skipped');
 
   console.log('E2E OK');
   srv.kill(); process.exit(0);

@@ -595,7 +595,7 @@ class _RequestCardState extends State<_RequestCard> {
           const SizedBox(width: 10),
           Expanded(
             child: Btn('Decline', kind: BtnKind.ghost, height: 48, onTap: () async {
-              if (!await confirm(context, title: 'Decline this request?', text: 'The customer isn’t charged and can choose another partner.', ok: 'Decline', danger: true)) return;
+              if (!await confirm(context, title: 'Decline this request?', text: 'The customer isn’t charged (any held money goes back to them) and can choose another partner.', ok: 'Decline', danger: true)) return;
               if (await run(() => api.post('/partner/requests/${r.s('type')}/${r.s('id')}/decline'), done: 'Declined.') != null) await onDone();
             }),
           ),

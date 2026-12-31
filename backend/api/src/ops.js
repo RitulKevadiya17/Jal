@@ -84,7 +84,7 @@ async function liveBroadcast(t, bulk) {
   }
   await t.query(`UPDATE bulk_orders SET status = 'broadcast' WHERE id = $1`, [bulk.id]);
   if (!sent) {
-    await core.notify(t, bulk.customer_id, 'live_wait', 'Looking for a partner', 'No partner is free near you right now. We keep trying for 3 hours; you pay nothing if no one takes it.', { bulkId: bulk.id });
+    await core.notify(t, bulk.customer_id, 'live_wait', 'Looking for a partner', 'No partner is free near you right now. We keep trying for 3 hours. If no one takes it, you are not charged.', { bulkId: bulk.id });
   }
   return { stage: 'broadcast', sent };
 }
@@ -101,7 +101,7 @@ async function liveTick(t) {
     await t.query(`UPDATE bulk_offers SET status = 'gone' WHERE bulk_id = $1 AND status = 'open'`, [b.id]);
     const p = await t.one('SELECT * FROM payments WHERE bulk_id = $1', [b.id]);
     await core.releasePayment(t, p, 'No partner took the live order');
-    await core.notify(t, b.customer_id, 'live_expired', 'No partner was free', 'Your live order was not taken. No money was taken.', { bulkId: b.id });
+    await core.notify(t, b.customer_id, 'live_expired', 'No partner was free', 'Your live order was not taken. ' + core.moneyBack(), { bulkId: b.id });
   }
 }
 
@@ -120,7 +120,7 @@ async function liveAccept(t, bulkId, partner) {
   const owner = await t.one(`SELECT id FROM partner_members WHERE partner_id = $1 AND role = 'owner'`, [partner.id]);
   await t.query(`INSERT INTO deliveries(bulk_id, customer_id, partner_id, member_id, date, slot, bottles, price, code) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
     [b.id, b.customer_id, partner.id, owner.id, L.today(), b.slot, b.bottles, b.price, code]);
-  await core.notify(t, b.customer_id, 'live_accepted', `${partner.business_name} is coming`, `Share code ${code} with the partner when the bottles arrive.`, { bulkId: b.id }, { sms: true });
+  await core.notify(t, b.customer_id, 'live_accepted', `${partner.business_name} is coming`, `Share code ${code} with the partner when the bottles arrive.`, { bulkId: b.id }, { sms: true, smsVars: { var1: partner.business_name.slice(0, 30), var2: code } });
   return { ok: true };
 }
 
@@ -143,7 +143,7 @@ async function raiseNotice(t, { partnerId, deliveryId = null, customerId = null,
   const n = await t.one(`INSERT INTO notices(partner_id, delivery_id, customer_id, kind, details, explain_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
     [partnerId, deliveryId, customerId, kind, details || null, by]);
   const p = await t.one('SELECT owner_id FROM partners WHERE id = $1', [partnerId]);
-  await core.notify(t, p.owner_id, 'notice', 'Notice: please explain', `${noticeLabel(kind)}. Explain within ${S.explain_hours} hours in Account → Records → Notices.`, { noticeId: n.id }, { sms: true });
+  await core.notify(t, p.owner_id, 'notice', 'Notice: please explain', `${noticeLabel(kind)}. Explain within ${S.explain_hours} hours in Account → Records → Notices.`, { noticeId: n.id }, { sms: true, smsVars: { var1: String(S.explain_hours) } });
   return n;
 }
 const noticeLabel = (k) => ({ not_received: 'A customer said the bottle was not received', gps_away: 'A delivery was confirmed away from the customer', no_delivery: 'A delivery was not made', complaint: 'A customer complaint' }[k] || 'A notice');
@@ -168,7 +168,7 @@ async function decideNotice(t, notice, decision) {
   }
   await t.query(`UPDATE notices SET status = 'penalty', amount = $2, decided_at = $3 WHERE id = $1`, [notice.id, S.penalty_paise, now]);
   await t.query(`INSERT INTO wallet_ledger(partner_id, amount, kind, ref, available_at, created_at) VALUES ($1,$2,'penalty',$3,$4,$4)`, [p.id, -S.penalty_paise, notice.id, now]);
-  await core.notify(t, p.owner_id, 'notice_penalty', `Penalty ${L.rupee(S.penalty_paise)}`, `${noticeLabel(notice.kind)}. The amount is taken from your wallet.`, { noticeId: notice.id }, { sms: true });
+  await core.notify(t, p.owner_id, 'notice_penalty', `Penalty ${L.rupee(S.penalty_paise)}`, `${noticeLabel(notice.kind)}. The amount is taken from your wallet.`, { noticeId: notice.id }, { sms: true, smsVars: { var1: L.rupee(S.penalty_paise) } });
   const month = L.today().slice(0, 7);
   const inMonth = await t.one(`SELECT count(*)::int AS n FROM notices WHERE partner_id = $1 AND status = 'penalty' AND to_char(decided_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM') = $2`, [p.id, month]);
   let suspended = null;
@@ -177,10 +177,34 @@ async function decideNotice(t, notice, decision) {
     for (const d of [d1, d2]) await t.query(`INSERT INTO partner_days(partner_id, date, how) VALUES ($1,$2,'suspended') ON CONFLICT (partner_id, date) DO UPDATE SET how = 'suspended'`, [p.id, d]);
     await t.query('UPDATE partners SET suspended_until = $2 WHERE id = $1', [p.id, d2]);
     for (const d of [d1, d2]) await coverOffDays(t, d);
-    await core.notify(t, p.owner_id, 'suspended', 'Suspended for 2 days', `Two penalties this month. Your customers are served by nearby partners on ${L.fmtDate(d1)} and ${L.fmtDate(d2)} and come back to you after.`, {}, { sms: true });
+    await core.notify(t, p.owner_id, 'suspended', 'Suspended for 2 days', `Two penalties this month. Your customers are served by nearby partners on ${L.fmtDate(d1)} and ${L.fmtDate(d2)} and come back to you after.`, {}, { sms: true, smsVars: { var1: L.fmtDate(d1), var2: L.fmtDate(d2) } });
     suspended = { from: d1, to: d2 };
   }
   return { status: 'penalty', suspended };
 }
 
-module.exports = { isOff, coverOffDays, takeBack, liveStart, liveBroadcast, liveTick, liveAccept, platformCharges, raiseNotice, decideNotice, noticeLabel, code4, IST };
+// ---------------------------------------------------------------- payments
+// Money held (app confirm or Razorpay webhook, whichever comes first). Renewals start at once;
+// new plans and bulk orders go to the partner; live orders start their 10 minutes.
+async function paymentHeld(t, p, gatewayPaymentId) {
+  await t.query(`UPDATE payments SET status = 'held', gateway_payment = $2 WHERE id = $1 AND status = 'created'`, [p.id, gatewayPaymentId]);
+  if (p.plan_id) {
+    const plan = await t.one('SELECT * FROM plans WHERE id = $1', [p.plan_id]);
+    if (plan.renewal_of) {
+      const r = await core.activatePlan(t, plan, null);
+      return { status: 'active', renewal: true, ...r };
+    }
+    const owner = await t.one('SELECT owner_id FROM partners WHERE id = $1', [plan.partner_id]);
+    const c = await t.one('SELECT name FROM users WHERE id = $1', [p.customer_id]);
+    await core.notify(t, owner.owner_id, 'new_request', 'New customer request', `${c.name || 'A customer'} wants ${plan.bottles} bottles. Answer by ${L.fmtTime(plan.request_expires_at)}.`, { planId: plan.id },
+      { sms: true, smsVars: { var1: String(plan.bottles), var2: L.fmtTime(plan.request_expires_at) } });
+    return { status: 'waiting', expiresAt: plan.request_expires_at };
+  }
+  const bulk = await t.one('SELECT * FROM bulk_orders WHERE id = $1', [p.bulk_id]);
+  if (bulk.live) { const r = await liveStart(t, bulk); return { status: 'waiting', live: r.stage }; }
+  const owner = await t.one('SELECT owner_id FROM partners WHERE id = $1', [bulk.partner_id]);
+  await core.notify(t, owner.owner_id, 'bulk_request', 'Bulk order request', `${bulk.bottles} bottles on ${L.fmtDate(L.dstr(bulk.date))}. Answer by ${L.fmtTime(bulk.request_expires_at)}.`, { bulkId: bulk.id });
+  return { status: 'waiting' };
+}
+
+module.exports = { paymentHeld, isOff, coverOffDays, takeBack, liveStart, liveBroadcast, liveTick, liveAccept, platformCharges, raiseNotice, decideNotice, noticeLabel, code4, IST };

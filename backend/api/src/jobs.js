@@ -17,6 +17,25 @@ async function once(name, fn) {
   return true;
 }
 
+// Backup for the webhook: a Razorpay payment the app could not confirm (phone closed, no network)
+// is picked up from Razorpay a few minutes later.
+async function reconcilePayments() {
+  const pay = require('./services/payments');
+  if (!pay.live()) return;
+  const rows = await db.many(`SELECT * FROM payments WHERE gateway = 'razorpay' AND status = 'created' AND created_at < now() - interval '3 minutes' AND created_at > now() - interval '2 hours' LIMIT 20`);
+  for (const p of rows) {
+    try {
+      const items = await pay.orderPayments(p.gateway_order);
+      const ok = items.find((x) => x.status === 'authorized' && Number(x.amount) === p.amount);
+      if (!ok) continue;
+      await db.tx(async (t) => {
+        const cur = await t.one('SELECT * FROM payments WHERE id = $1 FOR UPDATE', [p.id]);
+        if (cur.status === 'created') await ops.paymentHeld(t, cur, ok.id);
+      });
+    } catch (e) { console.error('reconcile', p.id, e.message); }
+  }
+}
+
 async function expireRequests() {
   const now = L.clock.now();
   for (const p of await db.many(`SELECT * FROM plans WHERE status = 'requested' AND request_expires_at < $1`, [now])) {
@@ -27,7 +46,7 @@ async function expireRequests() {
       if (pay) await core.releasePayment(t, pay, 'Partner did not answer');
       if (pay && pay.status === 'held') {
         const partner = await t.one('SELECT business_name FROM partners WHERE id = $1', [p.partner_id]);
-        await core.notify(t, p.customer_id, 'expired', `${partner.business_name} didn’t answer in time`, 'No money was taken. Ask again, call them, or choose another partner.', { planId: p.id });
+        await core.notify(t, p.customer_id, 'expired', `${partner.business_name} didn’t answer in time`, core.moneyBack() + ' Ask again, call them, or choose another partner.', { planId: p.id });
       }
     });
   }
@@ -36,7 +55,7 @@ async function expireRequests() {
       await t.query(`UPDATE bulk_orders SET status = 'expired' WHERE id = $1`, [b.id]);
       const pay = await t.one('SELECT * FROM payments WHERE bulk_id = $1', [b.id]);
       if (pay) await core.releasePayment(t, pay, 'Partner did not answer');
-      if (pay && pay.status === 'held') await core.notify(t, b.customer_id, 'expired', 'Bulk order not answered', 'No money was taken.', { bulkId: b.id });
+      if (pay && pay.status === 'held') await core.notify(t, b.customer_id, 'expired', 'Bulk order not answered', core.moneyBack(), { bulkId: b.id });
     });
   }
 }
@@ -143,6 +162,7 @@ async function runAll(force) {
   try {
     const { hour, minute } = L.istParts();
     const S = await core.settings();
+    await reconcilePayments();
     await expireRequests(); did.push('expire');
     await db.tx((t) => ops.liveTick(t));
     for (const d of [L.today(), L.addDays(L.today(), 1)]) {
